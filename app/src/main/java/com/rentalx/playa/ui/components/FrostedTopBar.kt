@@ -195,13 +195,6 @@ fun FrostedTopBar(
             (LocalLiquidGlassEnabled.current && isGlassSupported()) ||
             LocalNothingStyleEnabled.current
         )
-    val titleAlpha by animateFloatAsState(
-        targetValue = if (scrolled() || trailingTitle != null) 1f else 0f,
-        animationSpec = tween(220),
-        label = "topBarTitleAlpha",
-    )
-    // Every bounded bar uses the same hairline, whether its pane is blurred or
-    // solid. A transparent artwork page has no pane edge for a line to mark.
     val dividerColor by animateColorAsState(
         targetValue = MaterialTheme.colorScheme.outline.copy(
             alpha = when {
@@ -474,7 +467,7 @@ private fun AccessoryPill(
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val glass = floating && LocalLiquidGlassEnabled.current && isGlassSupported() && !reduceDynamicBlur
-    val shape = remember { SquirclePillShape() }
+    val shape = remember { RoundedCornerShape(percent = 50) }
     Box(
         modifier = Modifier
             .fillMaxWidth()

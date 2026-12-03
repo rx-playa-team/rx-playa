@@ -94,6 +94,7 @@ Java_com_rentalx_playa_playback_dsd_DsdBlockDecoder_create(JNIEnv* env, jobject,
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_dsd_DsdBlockDecoder_reset(JNIEnv*, jobject, jlong handle, jlong byte, jlong frame) {
+    if (handle == 0) return;
     auto* d = reinterpret_cast<Decoder*>(handle);
     d->source = byte; d->frame = frame; d->position = 0; d->full = 0;
     std::fill(d->history.begin(), d->history.end(), 0);

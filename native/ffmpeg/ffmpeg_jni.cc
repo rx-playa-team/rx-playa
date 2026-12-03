@@ -202,7 +202,17 @@ AUDIO_DECODER_FUNC(jint, ffmpegDecode, jlong context, jobject inputData,
     return -1;
   }
   uint8_t* inputBuffer = (uint8_t*)env->GetDirectBufferAddress(inputData);
+  jlong inputCapacity = env->GetDirectBufferCapacity(inputData);
+  if (!inputBuffer || inputCapacity < inputSize) {
+    LOGE("Invalid input direct buffer.");
+    return -1;
+  }
   uint8_t* outputBuffer = (uint8_t*)env->GetDirectBufferAddress(outputData);
+  jlong outputCapacity = env->GetDirectBufferCapacity(outputData);
+  if (!outputBuffer || outputCapacity < outputSize) {
+    LOGE("Invalid output direct buffer.");
+    return -1;
+  }
   AVPacket* packet = av_packet_alloc();
   if (!packet) {
     LOGE("Failed to allocate packet.");
@@ -223,9 +233,23 @@ uint8_t* GrowOutputBufferCallback::operator()(int requiredSize) const {
   if (env->ExceptionCheck()) {
     LOGE("growOutputBuffer() failed");
     env->ExceptionDescribe();
+    if (newOutputData) {
+      env->DeleteLocalRef(newOutputData);
+    }
     return nullptr;
   }
-  return static_cast<uint8_t*>(env->GetDirectBufferAddress(newOutputData));
+  if (!newOutputData) {
+    LOGE("growOutputBuffer() returned null.");
+    return nullptr;
+  }
+  uint8_t* buffer = static_cast<uint8_t*>(env->GetDirectBufferAddress(newOutputData));
+  jlong capacity = env->GetDirectBufferCapacity(newOutputData);
+  env->DeleteLocalRef(newOutputData);
+  if (!buffer || capacity < requiredSize) {
+    LOGE("growOutputBuffer() returned invalid direct buffer.");
+    return nullptr;
+  }
+  return buffer;
 }
 
 AUDIO_DECODER_FUNC(jint, ffmpegGetChannelCount, jlong context) {
@@ -300,15 +324,21 @@ AVCodecContext* createContext(JNIEnv* env, const AVCodec* codec,
       outputFloat ? OUTPUT_FORMAT_PCM_FLOAT : OUTPUT_FORMAT_PCM_16BIT;
   if (extraData) {
     jsize size = env->GetArrayLength(extraData);
+    if (size < 0) {
+      releaseContext(context);
+      return NULL;
+    }
     context->extradata_size = size;
     context->extradata =
-        (uint8_t*)av_malloc(size + AV_INPUT_BUFFER_PADDING_SIZE);
+        (uint8_t*)av_mallocz((size_t)size + AV_INPUT_BUFFER_PADDING_SIZE);
     if (!context->extradata) {
       LOGE("Failed to allocate extradata.");
       releaseContext(context);
       return NULL;
     }
-    env->GetByteArrayRegion(extraData, 0, size, (jbyte*)context->extradata);
+    if (size > 0) {
+      env->GetByteArrayRegion(extraData, 0, size, (jbyte*)context->extradata);
+    }
   }
   if (context->codec_id == AV_CODEC_ID_PCM_MULAW ||
       context->codec_id == AV_CODEC_ID_PCM_ALAW) {
@@ -355,19 +385,32 @@ int decodePacket(AVCodecContext* context, AVPacket* packet,
     }
 
     // Convert to the requested output format.
-    AVSampleFormat sampleFormat = context->sample_fmt;
-    int channelCount = context->ch_layout.nb_channels;
+    AVSampleFormat sampleFormat = static_cast<AVSampleFormat>(frame->format);
+    int channelCount = frame->ch_layout.nb_channels;
     int sampleCount = frame->nb_samples;
     int outSampleSize = av_get_bytes_per_sample(context->request_sample_fmt);
-    int bufferOutSize = outSampleSize * channelCount * sampleCount;
-    if (outSize + bufferOutSize > outputSize) {
+    if (channelCount <= 0 || sampleCount < 0 || outSampleSize <= 0) {
+      LOGE("Invalid frame parameters: channels=%d samples=%d sampleSize=%d.",
+           channelCount, sampleCount, outSampleSize);
+      av_frame_free(&frame);
+      return AUDIO_DECODER_ERROR_INVALID_DATA;
+    }
+    int64_t bufferOutSize =
+        static_cast<int64_t>(outSampleSize) * channelCount * sampleCount;
+    int64_t requiredSize = static_cast<int64_t>(outSize) + bufferOutSize;
+    if (requiredSize > INT32_MAX) {
+      LOGE("Decoded output size overflows int32.");
+      av_frame_free(&frame);
+      return AUDIO_DECODER_ERROR_OTHER;
+    }
+    if (requiredSize > outputSize) {
       LOGD(
-          "Output buffer size (%d) too small for output data (%d), "
+          "Output buffer size (%d) too small for output data (%lld), "
           "reallocating buffer.",
-          outputSize, outSize + bufferOutSize);
+          outputSize, static_cast<long long>(requiredSize));
       // growBuffer keeps what was already written but hands back the start
       // of the buffer, so the write position has to be re-applied.
-      outputSize = outSize + bufferOutSize;
+      outputSize = static_cast<int>(requiredSize);
       uint8_t* grown = growBuffer(outputSize);
       if (!grown) {
         LOGE("Failed to reallocate output buffer.");
@@ -384,7 +427,7 @@ int decodePacket(AVCodecContext* context, AVPacket* packet,
       return AUDIO_DECODER_ERROR_INVALID_DATA;
     }
     outputBuffer += bufferOutSize;
-    outSize += bufferOutSize;
+    outSize = static_cast<int>(requiredSize);
   }
   return outSize;
 }
@@ -438,6 +481,16 @@ bool convertFrame(const AVFrame* frame, AVSampleFormat inputFormat,
     return false;
   }
   const int samples = frame->nb_samples;
+  if (samples > 0) {
+    if (!planar) {
+      if (!frame->data[0]) return false;
+    } else {
+      if (!frame->extended_data) return false;
+      for (int c = 0; c < channelCount; c++) {
+        if (!frame->extended_data[c]) return false;
+      }
+    }
+  }
   // Already exactly what was asked for: a straight copy, which is also what
   // keeps a 16-bit source bit-exact on the 16-bit path.
   if (!planar && packed == outputFormat) {

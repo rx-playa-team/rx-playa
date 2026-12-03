@@ -41,6 +41,9 @@ private const val SHEET_VELOCITY_FRESH_MS = 80f
 /** How long a sheet waits to be laid out before an open starts regardless. */
 private const val LAYOUT_WAIT_MS = 300L
 
+/** How far a predictive-back edge drag pulls the sheet down before commit. */
+private const val BACK_GESTURE_PEEK_FRACTION = 0.42f
+
 /**
  * How long after the sheet appears its window gets its exit animation back —
  * long enough that the enter animation it was taken away from has had its
@@ -116,11 +119,12 @@ class PlayerSheetMotion(
     private var settle: Job? = null
 
     /**
-     * Whether the player is already on its way down. A second close — back
-     * pressed twice, say — restarted the slide from a standstill where it
-     * stood, a visible stall halfway home.
+     * Whether the player is already on its way down. Observable so Compose
+     * back handlers stop intercepting once a close is underway, and a second
+     * back swipe never restarts the slide from a standstill halfway home.
      */
-    private var closing = false
+    var closing by mutableStateOf(false)
+        private set
 
     private fun travel(): Float =
         dock.sheetTravel.takeIf { it > 0f } ?: (windowInfo?.containerSize?.height ?: 0).toFloat()
@@ -238,10 +242,12 @@ class PlayerSheetMotion(
      */
     private fun passTouchesThrough(pass: Boolean) {
         val window = window ?: return
+        val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         if (pass) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            window.addFlags(flags)
         } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            window.clearFlags(flags)
         }
     }
 
@@ -280,24 +286,32 @@ class PlayerSheetMotion(
      * follows the gesture without a second code path.
      */
     fun backGesture(progress: Float) {
-        if (!shown()) return
+        if (!shown() || closing) return
         settle?.cancel()
-        closing = false
         quietWindow()
-        held = travel() * progress.coerceIn(0f, 1f)
+        // Smooth decelerated tracking during predictive edge-swipe (up to ~42%
+        // of travel) so the sheet follows the thumb naturally without leaving
+        // the screen before commit, and never interrupts an active close.
+        val clamped = progress.coerceIn(0f, 1f)
+        val eased = 1f - (1f - clamped) * (1f - clamped)
+        held = travel() * (BACK_GESTURE_PEEK_FRACTION * eased)
     }
 
     /** The gesture was committed: the player goes, from wherever it stands. */
     fun backCommitted() {
-        if (!holding) return
+        if (closing || !shown()) return
         close()
     }
 
     /** The gesture was cancelled: the player rises back from where it stopped. */
     fun backCancelled() {
-        if (!holding) return
+        if (closing) return
+        if (!holding) {
+            passTouchesThrough(false)
+            return
+        }
         val from = held
-        closing = false
+        reopening()
         settle?.cancel()
         settle = scope.launch {
             slide(from = from, to = 0f)
@@ -360,6 +374,7 @@ class PlayerSheetMotion(
         sheetVelocity = 0f
         settle?.cancel()
         windowRestore?.cancel()
+        passTouchesThrough(false)
         held = Float.NaN
         laidOut = false
         sheet = null

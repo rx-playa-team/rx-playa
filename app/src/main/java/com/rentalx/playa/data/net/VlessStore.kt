@@ -2,13 +2,18 @@ package com.rentalx.playa.data.net
 
 import android.content.Context
 import com.rentalx.playa.auth.EncryptedPrefs
+import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.net.DesyncProxy
 import com.rentalx.playa.net.Vless
 import com.rentalx.playa.net.VlessEndpoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * The listener's own VLESS key, kept encrypted and applied to the local proxy.
@@ -44,13 +49,12 @@ object VlessStore {
     /** Validates and stores a key; the returned failure is what the dialog shows. */
     fun save(raw: String): Result<VlessEndpoint> {
         val parsed = Vless.parse(raw)
-        parsed.onSuccess { endpoint ->
+        parsed.onSuccess {
             _link.value = raw.trim()
             prefs?.edit()?.putString(KEY_LINK, _link.value)?.apply()
             _enabled.value = true
             prefs?.edit()?.putBoolean(KEY_ENABLED, true)?.apply()
-            DesyncProxy.configureVless(endpoint)
-            DesyncProxy.setEnabled(true)
+            apply()
         }
         return parsed
     }
@@ -63,33 +67,39 @@ object VlessStore {
         }
         _enabled.value = value
         prefs?.edit()?.putBoolean(KEY_ENABLED, value)?.apply()
-        DesyncProxy.configureVless(if (value) endpoint else null)
-        DesyncProxy.setEnabled(value)
+        apply()
     }
 
     fun clear() {
         _link.value = ""
         _enabled.value = false
         prefs?.edit()?.remove(KEY_LINK)?.putBoolean(KEY_ENABLED, false)?.apply()
-        DesyncProxy.configureVless(null)
-        DesyncProxy.setEnabled(false)
+        apply()
     }
 
     /**
-     * Opens one tunnel and closes it, so the listener learns whether the key
-     * works without leaving the app.
-     *
-     * A success here means: TCP to the server, the TLS handshake with the given
-     * SNI, and the VLESS header were all accepted. It does not download a track,
-     * which keeps the probe cheap and the answer quick.
+     * Opens one tunnel and completes a TLS handshake through it, so the listener
+     * learns whether the key actually forwards traffic to the target.
      */
     suspend fun testConnection(): Result<Long> = withContext(Dispatchers.IO) {
-        val parsed = com.rentalx.playa.net.Vless.parse(_link.value).getOrNull()
+        val parsed = Vless.parse(_link.value).getOrNull()
             ?: return@withContext Result.failure(IllegalStateException("Сначала добавьте ключ"))
         val started = System.currentTimeMillis()
         runCatching {
-            com.rentalx.playa.net.Vless.connect(parsed, "music.youtube.com", 443).use { }
+            Vless.connect(parsed, "music.youtube.com", 443).use { tunnel ->
+                tunnel.soTimeout = 10_000
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                (factory.createSocket(tunnel, "music.youtube.com", 443, true) as SSLSocket).use { inner ->
+                    val params = inner.sslParameters
+                    params.serverNames = listOf(SNIHostName("music.youtube.com"))
+                    params.endpointIdentificationAlgorithm = "HTTPS"
+                    inner.sslParameters = params
+                    inner.startHandshake()
+                }
+            }
             System.currentTimeMillis() - started
+        }.onFailure { failure ->
+            if (failure is CancellationException) throw failure
         }
     }
 
@@ -101,7 +111,8 @@ object VlessStore {
 
     private fun apply() {
         val endpoint = Vless.parse(_link.value).getOrNull()
-        DesyncProxy.configureVless(if (_enabled.value) endpoint else null)
-        DesyncProxy.setEnabled(_enabled.value && endpoint != null)
+        val vlessActive = _enabled.value && endpoint != null
+        DesyncProxy.configureVless(if (vlessActive) endpoint else null)
+        DesyncProxy.setEnabled(vlessActive || AppSettings.dpiBypass.value)
     }
 }

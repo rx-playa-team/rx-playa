@@ -46,12 +46,17 @@ fun DownloadLimitDialog(request: DownloadLimitRequest, onDismiss: () -> Unit) {
                 ) {
                     steps.forEach { step ->
                         OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
                             onClick = {
                                 request.onChoose(step)
                                 onDismiss()
                             },
                         ) {
-                            Text(stringResource(R.string.download_limit_count, step))
+                            Text(
+                                text = stringResource(R.string.download_limit_count, step),
+                                maxLines = 1,
+                            )
                         }
                     }
                 }

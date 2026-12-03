@@ -750,10 +750,10 @@ object Downloads {
         saved: (Map<String, String>) -> Map<String, String>,
         meta: (Map<String, SavedSongMetadata>) -> Map<String, SavedSongMetadata>,
     ) {
-        val savedMap = _saved.updateAndGet(saved)
-        val metaMap = _savedMetadata.updateAndGet(meta)
-        if (!::prefs.isInitialized) return
         synchronized(recordLock) {
+            val savedMap = _saved.updateAndGet(saved)
+            val metaMap = _savedMetadata.updateAndGet(meta)
+            if (!::prefs.isInitialized) return
             prefs.edit()
                 .putString(KEY_SAVED, json.encodeToString(serializer, savedMap))
                 .putString(KEY_SAVED_METADATA, json.encodeToString(metadataSerializer, metaMap))
@@ -1042,6 +1042,12 @@ object Downloads {
      */
     private fun Throwable.isWorthRetrying(): Boolean {
         val text = message.orEmpty()
+        if (text.contains("No downloadable audio") ||
+            text.contains("rx-sc-manifest") ||
+            text.contains("Expected URL scheme")
+        ) {
+            return false
+        }
         val status = HTTP_STATUS.find(text)?.groupValues?.get(1)?.toIntOrNull()
         if (status != null) {
             return status in EXPIRED_CODES || status == 408 || status == 429 || status in 500..599
@@ -1744,21 +1750,6 @@ object Downloads {
                 context.getString(R.string.download_failed_no_audio)
             else -> context.getString(R.string.download_failed_generic)
         }
-    }
-
-    /**
-     * Whether this failure is worth a second press.
-     *
-     * Two of the cases above are facts about the track rather than about the
-     * connection: no audio to fetch, or a stream that only exists inside this
-     * app. Asking again returns the same answer, and a Retry button that can
-     * only fail reads as a broken button — see issue #40.
-     */
-    private fun Exception.isWorthRetrying(): Boolean {
-        val text = message.orEmpty()
-        return !(text.contains("No downloadable audio") ||
-            text.contains("rx-sc-manifest") ||
-            text.contains("Expected URL scheme"))
     }
 
     /**

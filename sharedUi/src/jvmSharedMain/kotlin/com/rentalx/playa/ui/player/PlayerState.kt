@@ -1,5 +1,6 @@
 package com.rentalx.playa.ui.player
 
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
 import com.rentalx.playa.playback.PlaybackPosition
@@ -251,6 +252,35 @@ internal class PlayerScrub {
  * of it invalidates that draw and nothing else. Returns 0 while paused, which
  * is where the interpolation would otherwise run on into the track.
  */
+/**
+ * Reads [PlaybackPosition.positionMs] inside [snapshotFlow] so 500ms position updates
+ * never trigger recompositions of [NowPlayingScreen]; smoothly interpolates per-frame
+ * while [isPlaying] is true.
+ */
+@Composable
+internal fun rememberSmoothFraction(
+    position: PlaybackPosition,
+    isPlaying: Boolean,
+    durationMs: Long,
+): () -> Float {
+    val fraction = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(position, isPlaying, durationMs) {
+        val duration = durationMs.coerceAtLeast(1L).toFloat()
+        snapshotFlow { position.positionMs }.collectLatest { posMs ->
+            fraction.floatValue = (posMs / duration).coerceIn(0f, 1f)
+            if (!isPlaying) return@collectLatest
+            val sampledAt = withFrameNanos { it }
+            while (isActive) {
+                withFrameNanos { now ->
+                    val advancedMs = posMs + (now - sampledAt) / 1_000_000L
+                    fraction.floatValue = (advancedMs / duration).coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
+    return { fraction.floatValue }
+}
+
 @Composable
 internal fun rememberSmoothFraction(
     positionMs: Long,

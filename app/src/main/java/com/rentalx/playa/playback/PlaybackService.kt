@@ -156,7 +156,6 @@ import com.rentalx.playa.playback.smart.AutomixAnalysisSource
 import com.rentalx.playa.playback.smart.VersionAudioAligner
 import com.rentalx.playa.widget.MediaWidget
 import com.rentalx.playa.widget.MediaWidgetSnapshot
-import com.rentalx.playa.wear.WearBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -218,9 +217,6 @@ const val ACTION_REMOVE_DISLIKED = "com.rentalx.playa.action.REMOVE_DISLIKED"
 const val EXTRA_DISLIKED_SONG = "playa.disliked.song"
 
 /** Session command used by the media notification's and the 4×1 widget's Favorite button. */
-/** How long the service may stay in the foreground, paused, while the watch plays. */
-private const val WATCH_SESSION_FOREGROUND_MS = 6 * 60 * 60 * 1000L
-
 const val ACTION_TOGGLE_FAVORITE = "com.rentalx.playa.action.TOGGLE_FAVORITE"
 
 /** Session command used by the media notification's and the 4×1 widget's Shuffle button. */
@@ -785,17 +781,8 @@ class PlaybackService : MediaLibraryService() {
         say = { message -> Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show() },
     )
 
-    /**
-     * The Playa watch app as the speaker — the same model as Cast: the phone
-     * keeps the queue paused, the watch plays it and owns the clock. See
-     * [WearBridge.createSpeaker].
-     */
-    private val watchSpeaker by lazy {
-        WearBridge.createSpeaker(this, scope, localPlayer = { player }, onChanged = { publishWidgetState() })
-    }
-
     /** Every remote speaker, as the one the session player reports. */
-    private val speakers by lazy { Speakers(listOf(castPlayback, watchSpeaker)) }
+    private val speakers by lazy { Speakers(listOf(castPlayback)) }
 
     /**
      * Binds playback to a Listen Together party, when there is one.
@@ -837,6 +824,8 @@ class PlaybackService : MediaLibraryService() {
     private val manualUpgradeThrottle = ManualUpgradeThrottle(MANUAL_UPGRADE_COOLDOWN_MS)
     /** The upcoming ids read-ahead was last asked to warm, so an unchanged queue isn't asked again. */
     private var preferredPrefetchRequest: List<String>? = null
+    private var autoplayRequestKey: Triple<String, Int, Int>? = null
+    private var autoplayEmptyCooldownUntilMs: Long = 0L
     private var autoplaySeed: String? = null
 
     /** Index in the live queue represented by entry zero of the persisted window. */
@@ -1015,9 +1004,6 @@ class PlaybackService : MediaLibraryService() {
                 lastSeekAt = SystemClock.elapsedRealtime()
                 if (exoPlayer.isPlaying) pushDiscordPresence(exoPlayer)
                 updateLyricSubtitle()
-                // The watch extrapolates its progress ring from the last
-                // position it was given, the same way Discord does.
-                WearBridge.republish(this@PlaybackService, exoPlayer)
             }
         }
 
@@ -1061,6 +1047,9 @@ class PlaybackService : MediaLibraryService() {
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
                 reason = reason,
             )
+            mediaItem?.toSong()?.takeIf { it.isRxWaveTrack() }?.let { waveSong ->
+                com.rentalx.playa.data.personalization.WaveMemory.remember(listOf(waveSong))
+            }
             // Prune consumed USER_QUEUE entries when playback enters CONTEXT,
             // keeping the timeline clean and ensuring REPEAT_MODE_ALL loops only CONTEXT items.
             QueueCoordinator.consumePlayedUserQueue(exoPlayer)
@@ -1076,6 +1065,8 @@ class PlaybackService : MediaLibraryService() {
             autoplayLoadJob?.cancel()
             autoplayLoadJob = null
             autoplaySeed = null
+            autoplayRequestKey = null
+            autoplayEmptyCooldownUntilMs = 0L
             loadAutoplayForCurrentTrack()
             loadLyricsForCurrentTrack()
             if (exoPlayer.isPlaying) startLyricsTicker()
@@ -1136,7 +1127,6 @@ class PlaybackService : MediaLibraryService() {
             val previous = lastRepeatMode
             lastRepeatMode = repeatMode
             speakers.onLocalRepeatChanged(repeatMode)
-            player?.let { WearBridge.republish(this@PlaybackService, it) }
             // Repeat-one makes the "next" track this one again.
             player?.let { activeLoudness().nextMediaId = nextMediaIdOf(it) }
             // Repeat-all loops the queue as it stands; AutoPlay's tracks are the
@@ -1363,17 +1353,6 @@ class PlaybackService : MediaLibraryService() {
                     publishWidgetState()
                 }
         }
-        // While the watch is the speaker this process serves its audio, and a
-        // paused service drops out of the foreground after ten minutes — after
-        // which Android may freeze the process mid-stream. Held up for the
-        // length of the session instead.
-        scope.launch {
-            WearBridge.watchSession.collect { onWatch ->
-                setForegroundServiceTimeoutMs(
-                    if (onWatch) WATCH_SESSION_FOREGROUND_MS else DEFAULT_FOREGROUND_SERVICE_TIMEOUT_MS,
-                )
-            }
-        }
         // Signing in or out adds or removes Like everywhere at once.
         scope.launch {
             SignedIn.state(this@PlaybackService)
@@ -1466,12 +1445,20 @@ class PlaybackService : MediaLibraryService() {
                     // the recording — an extended mix of an upload is a match no
                     // duration check will ever accept.
                     val target = SourceResolver.targetIn(dataSpec.uri)
-                    val fallback = runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) {
-                            SourceResolver.youtubeFallback(target)
-                                ?: SourceResolver.youtubeTopHit(target)
+                    val fallback = try {
+                        runBlocking(about) {
+                            withTimeout(RESOLVE_TIMEOUT_MS) {
+                                SourceResolver.youtubeFallback(target)
+                                    ?: SourceResolver.youtubeTopHit(target)
+                            }
                         }
-                    } ?: throw nativeFailure
+                    } catch (e: TimeoutCancellationException) {
+                        throw java.io.IOException("Timed out resolving SoundCloud fallback", e)
+                    } ?: throw if (nativeFailure is TimeoutCancellationException) {
+                        java.io.IOException("Timed out resolving SoundCloud stream", nativeFailure)
+                    } else {
+                        nativeFailure
+                    }
                     TrackLog.w(
                         "SoundCloud",
                         "native transport failed for $sourceUrl; using YouTube fallback: " +
@@ -1497,14 +1484,18 @@ class PlaybackService : MediaLibraryService() {
                 mediaIdIn(dataSpec.uri)?.let { id -> runBlocking(about) { DirectSourceGate.awaitOpen(id) } }
                 val directYouTube =
                     dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) == "1"
-                val stream = runBlocking(about) {
-                    withTimeout(RESOLVE_TIMEOUT_MS) {
-                        if (directYouTube) {
-                            SourceResolver.youtubeFallback(SourceResolver.targetIn(dataSpec.uri))
-                        } else {
-                            SourceResolver.resolve(dataSpec.uri)
+                val stream = try {
+                    runBlocking(about) {
+                        withTimeout(RESOLVE_TIMEOUT_MS) {
+                            if (directYouTube) {
+                                SourceResolver.youtubeFallback(SourceResolver.targetIn(dataSpec.uri))
+                            } else {
+                                SourceResolver.resolve(dataSpec.uri)
+                            }
                         }
                     }
+                } catch (e: TimeoutCancellationException) {
+                    throw java.io.IOException("Timed out resolving stream", e)
                 } ?: throw java.io.IOException(
                     if (directYouTube) {
                         "No YouTube audio fallback matched ${dataSpec.uri.getQueryParameter("n")}"
@@ -1865,8 +1856,6 @@ class PlaybackService : MediaLibraryService() {
             DsdExtractorsFactory(),
         )
             .setLoadErrorHandlingPolicy(PermanentAwareLoadErrorPolicy())
-        // The watch, when it is the speaker, reads tracks through this same chain.
-        WearBridge.attachStreams(AudioCache.playbackFactory(defaultDataSourceFactory))
 
         configuredFloatOutput = shouldEnableFloatOutput()
         val exoPlayer = buildPlayer(
@@ -3225,6 +3214,8 @@ class PlaybackService : MediaLibraryService() {
             autoplayLoadJob?.cancel()
             autoplayLoadJob = null
             autoplaySeed = null
+            autoplayRequestKey = null
+            autoplayEmptyCooldownUntilMs = 0L
             loadAutoplayForCurrentTrack()
         } else {
             autoplayLoadJob?.cancel()
@@ -3241,39 +3232,57 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Tops the queue back up to [MAX_QUEUED_AUTOPLAY] AutoPlay-suggested tracks
-     * ahead of whatever is currently playing. Run on every track change rather
-     * than only once the queue runs dry, so a freshly played suggestion is
-     * replaced by a new one appended after the ones still waiting instead of
-     * everything arriving in one burst at the end of the queue.
+     * Tops the queue back up when upcoming tracks run low: up to [MAX_QUEUED_AUTOPLAY]
+     * for ordinary queues, and up to [WAVE_TARGET_UPCOMING] whenever an active
+     * RX Wave queue reaches [AppSettings.waveRefillThreshold] or fewer tracks left.
      */
     private fun loadAutoplayForCurrentTrack() {
         val exoPlayer = player ?: return
         val party = ListenTogether.state.value
-        if (!autoplayEnabled(party) ||
-            exoPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
-            (party.inParty && autoplaySupplierId(party) != party.you?.memberId)
-        ) {
-            return
-        }
-        if (boundedContextWindow != null && !boundedAutoplayEligible(exoPlayer)) {
+        val repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL
+        if (repeatAll || (party.inParty && autoplaySupplierId(party) != party.you?.memberId)) {
             return
         }
         val current = exoPlayer.currentMediaItem?.toSong() ?: return
+        val isWave = current.isRxWaveTrack()
+        if (!isWave && boundedContextWindow != null && !boundedAutoplayEligible(exoPlayer)) {
+            return
+        }
         if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += current
-        // In a party the server's queue is the one being topped up, and this
-        // player's copy of it lags behind by however long reconcile is held off
-        // — read from the copy, a batch that had already landed counted as
-        // missing and the same station was sent again.
         val queuedAutoplay = partyAutoplayWaiting(party, current.videoId)
             ?: (exoPlayer.currentMediaItemIndex + 1 until exoPlayer.mediaItemCount)
                 .count { exoPlayer.getMediaItemAt(it).fromAutoplay }
-        val needed = MAX_QUEUED_AUTOPLAY - queuedAutoplay
-        if (needed <= 0) return
-        if (autoplaySeed == current.videoId) return
+        val totalUpcoming = if (party.inParty) {
+            partyUpcomingAfter(party.queue, party.playback, current.videoId).size
+        } else {
+            (exoPlayer.mediaItemCount - 1 - exoPlayer.currentMediaItemIndex).coerceAtLeast(0)
+        }
+        val decision = queueRefillDecision(
+            isRxWave = isWave,
+            autoplayEnabled = autoplayEnabled(party),
+            repeatAll = repeatAll,
+            inParty = party.inParty,
+            partyAutoplayEnabled = party.playback.autoplayEnabled,
+            isPartySupplier = autoplaySupplierId(party) == party.you?.memberId,
+            currentIndex = exoPlayer.currentMediaItemIndex,
+            itemCount = exoPlayer.mediaItemCount,
+            autoplayAheadCount = queuedAutoplay,
+            loadInProgress = false,
+            waveRefillThreshold = AppSettings.waveRefillThreshold.value,
+        )
+        if (!decision.shouldRefill) return
+        val nowMs = SystemClock.elapsedRealtime()
+        val requestKey = Triple(current.videoId, exoPlayer.mediaItemCount, decision.tracksToRequest)
+        if (autoplaySeed == current.videoId &&
+            (autoplayRequestKey == requestKey || nowMs < autoplayEmptyCooldownUntilMs)
+        ) {
+            return
+        }
         autoplaySeed = current.videoId
+        autoplayRequestKey = requestKey
+        autoplayLoadJob?.cancel()
         autoplayLoadJob = scope.launch {
-            var remaining = needed
+            var remaining = decision.tracksToRequest
             var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
             // Which song seeds the radio: this one first, then — when its radio
             // has nothing new left — the songs before it, one further back each
@@ -3282,9 +3291,12 @@ class PlaybackService : MediaLibraryService() {
             while (isActive) {
                 val activePlayer = player ?: return@launch
                 val activeParty = ListenTogether.state.value
-                if (!autoplayEnabled(activeParty) ||
-                    activePlayer.repeatMode == Player.REPEAT_MODE_ALL ||
-                    activePlayer.currentMediaItem?.mediaId != current.videoId ||
+                val activeRepeatAll = activePlayer.repeatMode == Player.REPEAT_MODE_ALL
+                val activeCurrent = activePlayer.currentMediaItem?.toSong()
+                val activeWave = activeCurrent?.isRxWaveTrack() == true
+                if ((!activeWave && !autoplayEnabled(activeParty)) ||
+                    activeRepeatAll ||
+                    activeCurrent?.videoId != current.videoId ||
                     (activeParty.inParty && autoplaySupplierId(activeParty) != activeParty.you?.memberId)
                 ) {
                     return@launch
@@ -3314,19 +3326,18 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val latestPlayer = player ?: return@launch
                 val latestParty = ListenTogether.state.value
-                if (!autoplayEnabled(latestParty) ||
+                val latestCurrent = latestPlayer.currentMediaItem?.toSong()
+                val latestWave = latestCurrent?.isRxWaveTrack() == true
+                if ((!latestWave && !autoplayEnabled(latestParty)) ||
                     latestPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
-                    latestPlayer.currentMediaItem?.mediaId != current.videoId ||
+                    latestCurrent?.videoId != current.videoId ||
                     (latestParty.inParty && autoplaySupplierId(latestParty) != latestParty.you?.memberId)
                 ) {
                     return@launch
                 }
                 if (resolved.isNotEmpty()) {
+                    autoplayEmptyCooldownUntilMs = 0L
                     if (latestParty.inParty) {
-                        // Do not mutate ExoPlayer directly here. The server's
-                        // state broadcast reconciles every device atomically,
-                        // including this one, and keeps the AutoPlay section
-                        // identical for all listeners.
                         val landed = topUpPartyAutoplay(current.videoId, resolved)
                         if (!landed) {
                             TrackLog.w(
@@ -3334,52 +3345,55 @@ class PlaybackService : MediaLibraryService() {
                                 "party did not take AutoPlay's tracks; releasing the seed to retry",
                                 about = current.videoId,
                             )
-                            // Nothing was queued, so these are still unheard and
-                            // must not be written off as already suggested.
                             autoplaySeed = null
+                            autoplayRequestKey = null
                             return@launch
                         }
                     } else {
-                        // The queue may have changed while the radio request
-                        // was out — a station landing behind it is the usual
-                        // case — so check against what is queued now, not the
-                        // snapshot the batch was picked against.
                         val queuedNow = (0 until latestPlayer.mediaItemCount)
                             .map { latestPlayer.getMediaItemAt(it).toSong() }
-                        val room = MAX_QUEUED_AUTOPLAY -
-                            (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
-                                .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
+                        val room = if (latestWave) {
+                            val upcomingNow = (latestPlayer.mediaItemCount - 1 - latestPlayer.currentMediaItemIndex)
+                                .coerceAtLeast(0)
+                            WAVE_TARGET_UPCOMING - upcomingNow
+                        } else {
+                            MAX_QUEUED_AUTOPLAY -
+                                (latestPlayer.currentMediaItemIndex + 1 until latestPlayer.mediaItemCount)
+                                    .count { latestPlayer.getMediaItemAt(it).fromAutoplay }
+                        }
                         val disliked = TrackRatingStore.dislikedSongs()
                         val fresh = resolved
                             .filterNot { TrackRatingStore.isDisliked(it, disliked) }
                             .filterNot { song -> queuedNow.any { QueueBuilder.isSameRecording(it, song) } }
                             .take(room.coerceAtLeast(0))
-                        if (fresh.isNotEmpty()) latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })
+                        if (fresh.isNotEmpty()) {
+                            val previousCount = latestPlayer.mediaItemCount
+                            latestPlayer.addMediaItems(fresh.map { it.toMediaItem() })
+                            if (latestPlayer.playbackState == Player.STATE_ENDED && latestPlayer.playWhenReady) {
+                                latestPlayer.seekTo(previousCount, 0L)
+                                latestPlayer.prepare()
+                                latestPlayer.play()
+                            }
+                        }
                     }
                     if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += resolved
                     return@launch
                 }
 
-                // Empty and failed responses used to leave [autoplaySeed]
-                // latched to this track, suppressing every later callback and
-                // leaving AutoPlay visibly on with no queue. While the current
-                // item is genuinely the end of the queue, make a delayed fresh
-                // request. Keep it bounded: a radio with no usable unique songs
-                // must not turn into a permanent background polling loop: it
-                // asks again every [AUTOPLAY_WATCHDOG_MS] only while this song
-                // plays at the end of the queue, and stops with it.
+                autoplayEmptyCooldownUntilMs = SystemClock.elapsedRealtime() + AUTOPLAY_WATCHDOG_MS
                 val at = latestPlayer.currentMediaItemIndex
-                if (at < 0 || at != latestPlayer.mediaItemCount - 1) return@launch
+                val lowTail = latestWave &&
+                    at >= 0 &&
+                    (latestPlayer.mediaItemCount - 1 - at) <= AppSettings.waveRefillThreshold.value
+                if (at < 0 || (at != latestPlayer.mediaItemCount - 1 && !lowTail)) return@launch
                 if (emptyRefreshesRemaining-- > 0) {
                     delay(AUTOPLAY_EMPTY_REFRESH_DELAY_MS)
                 } else {
                     delay(AUTOPLAY_WATCHDOG_MS)
-                    // Paused: wait for play rather than asking on behalf of nobody.
                     while (isActive && player?.playWhenReady == false) delay(AUTOPLAY_WATCHDOG_MS)
-                    // This song's radio came back with nothing new: seed from an earlier one.
                     seedBack = if (at - (seedBack + 1) >= 0) seedBack + 1 else 0
                 }
-                remaining = MAX_QUEUED_AUTOPLAY
+                remaining = if (latestWave) WAVE_TARGET_UPCOMING else MAX_QUEUED_AUTOPLAY
             }
         }
     }
@@ -3439,27 +3453,41 @@ class PlaybackService : MediaLibraryService() {
     /** Re-arms AutoPlay when an external queue edit empties or shrinks its tail. */
     private fun refreshAutoplayIfQueueEmpty() {
         val exoPlayer = player ?: return
+        val current = exoPlayer.currentMediaItem?.toSong()
+        val isWave = current?.isRxWaveTrack() == true
         val aheadNow = (exoPlayer.currentMediaItemIndex + 1 until exoPlayer.mediaItemCount)
             .count { exoPlayer.getMediaItemAt(it).fromAutoplay }
-        // Removing some of AutoPlay's tracks leaves a non-empty tail, which the
-        // empty-tail check below misses; a shrunken tail needs topping up too.
-        val tailShrank = aheadNow < autoplayAheadSeen
+        val totalUpcoming = (exoPlayer.mediaItemCount - 1 - exoPlayer.currentMediaItemIndex).coerceAtLeast(0)
+        // Removing tracks leaves a shorter tail, which the empty-tail check alone misses.
+        val tailShrank = aheadNow < autoplayAheadSeen || (isWave && totalUpcoming <= AppSettings.waveRefillThreshold.value)
         autoplayAheadSeen = aheadNow
-        if (!autoplayQueueNeedsRefresh(
-                enabled = autoplayEnabled(ListenTogether.state.value),
-                repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL,
-                currentIndex = exoPlayer.currentMediaItemIndex,
-                itemCount = exoPlayer.mediaItemCount,
-                loadInProgress = autoplayLoadJob?.isActive == true,
-            ) && !(tailShrank && aheadNow < MAX_QUEUED_AUTOPLAY &&
-                autoplayEnabled(ListenTogether.state.value) &&
-                exoPlayer.repeatMode != Player.REPEAT_MODE_ALL &&
-                autoplayLoadJob?.isActive != true)
-        ) {
+        val party = ListenTogether.state.value
+        val decision = queueRefillDecision(
+            isRxWave = isWave,
+            autoplayEnabled = autoplayEnabled(party),
+            repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL,
+            inParty = party.inParty,
+            partyAutoplayEnabled = party.playback.autoplayEnabled,
+            isPartySupplier = autoplaySupplierId(party) == party.you?.memberId,
+            currentIndex = exoPlayer.currentMediaItemIndex,
+            itemCount = exoPlayer.mediaItemCount,
+            autoplayAheadCount = aheadNow,
+            loadInProgress = autoplayLoadJob?.isActive == true,
+            waveRefillThreshold = AppSettings.waveRefillThreshold.value,
+        )
+        val shouldRetryEmpty = autoplayQueueNeedsRefresh(
+            enabled = isWave || autoplayEnabled(party),
+            repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL,
+            currentIndex = exoPlayer.currentMediaItemIndex,
+            itemCount = exoPlayer.mediaItemCount,
+            loadInProgress = autoplayLoadJob?.isActive == true,
+        )
+        if (!shouldRetryEmpty && !(tailShrank && decision.shouldRefill)) {
             return
         }
         autoplayLoadJob = null
         autoplaySeed = null
+        autoplayRequestKey = null
         loadAutoplayForCurrentTrack()
     }
 
@@ -6598,8 +6626,6 @@ class PlaybackService : MediaLibraryService() {
         )
         MediaWidgetSnapshot.save(this, snapshot)
         MediaWidget.refresh(this)
-        // The watch app follows the widget — same moments, same snapshot.
-        WearBridge.publish(this, snapshot, reported, playing)
     }
 
     private var foreignCachePurgeJob: Job? = null
@@ -7390,6 +7416,7 @@ class PlaybackService : MediaLibraryService() {
                 // a slow crawl into it.
                 val eased = 1f - (1f - t) * (1f - t)
                 val rate = target.copy(speed = from + (target.speed - from) * eased)
+                if (crossfade?.isTransitioning() == true) return@launch
                 crossfade?.applyPlaybackSpeed(rate) ?: eachPlayer { it.applyPlaybackRate(rate) }
                 if (t >= 1f) return@launch
                 delay(SPEED_RAMP_STEP_MS)
@@ -7490,11 +7517,22 @@ class PlaybackService : MediaLibraryService() {
             // different set of playback parameters at the same speed, and a
             // player left on the old ones only changes when something else
             // moves the slider.
+            var initial = true
             combine(AppSettings.playbackSpeed, AppSettings.pitchCorrection) { _, _ ->
                 PlaybackRateState.base
             }.collect { rate ->
-                if (crossfade?.isTransitioning() == true) return@collect
-                crossfade?.applyPlaybackSpeed(rate) ?: eachPlayer { it.applyPlaybackRate(rate) }
+                if (crossfade?.isTransitioning() == true) {
+                    speedRamp?.cancel()
+                    initial = false
+                    return@collect
+                }
+                if (initial) {
+                    initial = false
+                    speedRamp?.cancel()
+                    crossfade?.applyPlaybackSpeed(rate) ?: eachPlayer { it.applyPlaybackRate(rate) }
+                } else {
+                    rampPlaybackSpeed(rate)
+                }
             }
         }
         scope.launch {
@@ -7504,7 +7542,7 @@ class PlaybackService : MediaLibraryService() {
                 AppSettings.lyricsSourceOrder,
                 AppSettings.prioritizeSyllableSync,
             ) { synced, sources, order, prio ->
-                synced to sources
+                listOf(synced, sources, order, prio)
             }.distinctUntilChanged().collect {
                 loadLyricsForCurrentTrack()
             }
@@ -7885,8 +7923,6 @@ class PlaybackService : MediaLibraryService() {
 
 
     override fun onDestroy() {
-        WearBridge.attachStreams(null)
-        WearBridge.releaseSpeaker()
         // Let go of the receiver's player but leave its session alone: a
         // service that idles out while casting is not the listener choosing to
         // stop, and the next one picks the session up where it was.

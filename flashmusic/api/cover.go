@@ -39,7 +39,12 @@ func (s *Server) cover(ctx context.Context, master string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	tmp := dst + ".tmp"
+	tmpFile, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	tmp := tmpFile.Name()
+	_ = tmpFile.Close()
 	cfg := []string{"-v", "error", "-y", "-i", master,
 		"-an", "-frames:v", "1",
 		"-vf", "scale='min(640,iw)':-2",
@@ -56,10 +61,10 @@ func (s *Server) cover(ctx context.Context, master string) (string, error) {
 		_ = os.Remove(tmp)
 		return "", errNoCover
 	}
+	_ = os.Chmod(tmp, 0o644)
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}
-	_ = os.Chmod(dst, 0o644)
 	return dst, nil
 }

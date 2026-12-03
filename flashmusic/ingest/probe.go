@@ -40,6 +40,7 @@ type Probe struct {
 
 type ffprobeOut struct {
 	Streams []struct {
+		CodecType        string `json:"codec_type"`
 		CodecName        string `json:"codec_name"`
 		SampleRate       string `json:"sample_rate"`
 		BitsPerRawSample string `json:"bits_per_raw_sample"`
@@ -118,7 +119,7 @@ func (p *Probe) readMeta(ctx context.Context, path string) error {
 		p.Bitrate = br
 	}
 	for _, s := range v.Streams {
-		if s.CodecName == "" || p.Codec != "" {
+		if s.CodecType != "audio" || s.CodecName == "" || p.Codec != "" {
 			continue
 		}
 		p.Codec = s.CodecName

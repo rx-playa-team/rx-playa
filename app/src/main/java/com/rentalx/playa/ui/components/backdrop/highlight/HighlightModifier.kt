@@ -10,6 +10,7 @@
 package com.rentalx.playa.ui.components.backdrop.highlight
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
@@ -18,6 +19,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.node.DrawModifierNode
@@ -27,6 +29,7 @@ import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastCoerceAtMost
 import com.rentalx.playa.ui.components.backdrop.RuntimeShaderCacheImpl
 import com.rentalx.playa.ui.components.backdrop.internal.ShapeProvider
@@ -46,6 +49,9 @@ internal class HighlightElement(
     }
 
     override fun update(node: HighlightNode) {
+        if (node.shapeProvider != shapeProvider || node.highlight != highlight) {
+            node.invalidateHighlightCache()
+        }
         node.shapeProvider = shapeProvider
         node.highlight = highlight
         node.invalidateDraw()
@@ -93,6 +99,17 @@ internal class HighlightNode(
 
     private var prevStyle: HighlightStyle? = null
 
+    private var hasRecorded = false
+    private var recordedSize = Size.Unspecified
+    private var recordedDensity = Float.NaN
+    private var recordedLayoutDirection: LayoutDirection? = null
+    private var recordedShapeKey: Any? = null
+    private var recordedHighlight: Highlight? = null
+
+    fun invalidateHighlightCache() {
+        hasRecorded = false
+    }
+
     override fun ContentDrawScope.draw() {
         val highlight = highlight()
         if (highlight == null || highlight.width.value <= 0f) {
@@ -106,33 +123,49 @@ internal class HighlightNode(
             val size = size
             val density: Density = this
             val layoutDirection = layoutDirection
+            val shapeKey = shapeProvider.key ?: shapeProvider.innerShape
 
-            val safeSize =
-                IntSize(
-                    ceil(size.width).toInt() + 2,
-                    ceil(size.height).toInt() + 2
-                )
+            val needsRecord = !hasRecorded ||
+                recordedSize != size ||
+                recordedDensity != density.density ||
+                recordedLayoutDirection != layoutDirection ||
+                recordedShapeKey != shapeKey ||
+                recordedHighlight != highlight
 
-            val outline = shapeProvider.shape.createOutline(size, layoutDirection, density)
-            val clipPath =
-                if (outline is Outline.Rounded) {
-                    clipPath ?: Path().also { clipPath = it }
-                } else {
-                    null
+            if (needsRecord) {
+                val safeSize =
+                    IntSize(
+                        ceil(size.width).toInt() + 2,
+                        ceil(size.height).toInt() + 2
+                    )
+
+                val outline = shapeProvider.shape.createOutline(size, layoutDirection, density)
+                val clipPath =
+                    if (outline is Outline.Rounded) {
+                        clipPath ?: Path().also { clipPath = it }
+                    } else {
+                        null
+                    }
+
+                configurePaint(highlight)
+
+                highlightLayer.alpha = highlight.alpha
+                highlightLayer.blendMode = highlight.style.blendMode
+                highlightLayer.record(safeSize) {
+                    translate(1f, 1f) {
+                        val canvas = drawContext.canvas
+                        canvas.save()
+                        canvas.clipOutline(outline, clipPath)
+                        canvas.drawOutline(outline, paint)
+                        canvas.restore()
+                    }
                 }
-
-            configurePaint(highlight)
-
-            highlightLayer.alpha = highlight.alpha
-            highlightLayer.blendMode = highlight.style.blendMode
-            highlightLayer.record(safeSize) {
-                translate(1f, 1f) {
-                    val canvas = drawContext.canvas
-                    canvas.save()
-                    canvas.clipOutline(outline, clipPath)
-                    canvas.drawOutline(outline, paint)
-                    canvas.restore()
-                }
+                hasRecorded = true
+                recordedSize = size
+                recordedDensity = density.density
+                recordedLayoutDirection = layoutDirection
+                recordedShapeKey = shapeKey
+                recordedHighlight = highlight
             }
 
             translate(-1f, -1f) {
@@ -142,11 +175,15 @@ internal class HighlightNode(
     }
 
     override fun onAttach() {
+        hasRecorded = false
         val graphicsContext = requireGraphicsContext()
-        highlightLayer = graphicsContext.createGraphicsLayer()
+        highlightLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
     }
 
     override fun onDetach() {
+        hasRecorded = false
         val graphicsContext = requireGraphicsContext()
         highlightLayer?.let { layer ->
             graphicsContext.releaseGraphicsLayer(layer)

@@ -60,7 +60,7 @@ static void on_error(const FLAC__StreamDecoder *decoder,
 		FLAC__StreamDecoderErrorStatus status, void *data)
 {
 	struct flacdec *d = data;
-	d->failed = (int)status;
+	d->failed = (int)status + 1;
 }
 
 flacdec *flacdec_open(const char *path, char **err)
@@ -97,6 +97,14 @@ flacdec *flacdec_open(const char *path, char **err)
 		free(d);
 		return NULL;
 	}
+	if (!FLAC__stream_decoder_process_until_end_of_metadata(d->dec) || d->failed ||
+			d->rate == 0 || d->channels == 0 || d->bits == 0) {
+		*err = (char *)"not a valid FLAC stream";
+		FLAC__stream_decoder_delete(d->dec);
+		free(d->buf);
+		free(d);
+		return NULL;
+	}
 	return d;
 }
 
@@ -104,11 +112,21 @@ int flacdec_next(flacdec *d)
 {
 	if (d->eof)
 		return 0;
+	if (d->got_frame) {
+		d->got_frame = 0;
+		if (d->failed) {
+			d->eof = 1;
+			return -1;
+		}
+		return 1;
+	}
 	for (;;) {
 		d->got_frame = 0;
 		FLAC__bool ok = FLAC__stream_decoder_process_single(d->dec);
-		if (d->got_frame && !d->failed)
+		if (d->got_frame && !d->failed) {
+			d->got_frame = 0;
 			return 1;
+		}
 		if (d->failed) {
 			d->eof = 1;
 			return -1;
@@ -141,8 +159,11 @@ int flacdec_seek(flacdec *d, uint64_t sample)
 {
 	d->eof = 0;
 	d->failed = 0;
-	if (!FLAC__stream_decoder_seek_absolute(d->dec, (FLAC__uint64)sample))
+	d->got_frame = 0;
+	if (!FLAC__stream_decoder_seek_absolute(d->dec, (FLAC__uint64)sample)) {
+		d->got_frame = 0;
 		return -1;
+	}
 	return 0;
 }
 

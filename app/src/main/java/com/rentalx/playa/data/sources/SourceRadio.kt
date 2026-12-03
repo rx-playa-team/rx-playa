@@ -5,8 +5,10 @@ import com.rentalx.playa.data.TrackRatingStore
 import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.model.normalizedArtistName
+import com.rentalx.playa.data.personalization.WaveMemory
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.yandex.YandexMusicApi
+import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.QueueBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -105,6 +107,7 @@ object SourceRadio {
             val batch = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS * 2) {
                 runCatching { api.waveTracks(token, queue = cursor) }
                     .onFailure {
+                        if (it is CancellationException) throw it
                         TrackLog.d("Playa", "wave radio: personal rotor failed: ${it.message}")
                     }
                     .getOrNull()
@@ -125,18 +128,29 @@ object SourceRadio {
             cursor = next
         }
         waveCursor = cursor
+        if (rows.isEmpty()) return emptyList()
         val disliked = TrackRatingStore.dislikedSongs()
         val liked = TrackRatingStore.likedSongs()
+        val recentServed = WaveMemory.recentlyServed()
         val playable = rows.filterNot { TrackRatingStore.isDisliked(it, disliked) }
+        val nonRecent = playable.filterNot { song ->
+            song.videoId in recentServed.videoIds ||
+                PersonalWavePlanner.recordingKey(song) in recentServed.recordings
+        }
+        val pool = if (nonRecent.size >= 2) nonRecent else playable
         // A thumb-down is a verdict on the recording, not on the artist: the
         // same track from another provider is still refused. A like is a
         // stronger vote than the rotor's guess, so its own rows lead the station
         // and a few favourites the rotor never offered come along with them.
-        val (favourites, rest) = playable.partition { song ->
+        val (favourites, rest) = pool.partition { song ->
             liked.any { QueueBuilder.isSameRecording(it, song) }
         }
         val extras = liked.asSequence()
             .filter { it.videoId.isNotBlank() }
+            .filterNot { like ->
+                like.videoId in recentServed.videoIds ||
+                    PersonalWavePlanner.recordingKey(like) in recentServed.recordings
+            }
             .filterNot { like -> playable.any { QueueBuilder.isSameRecording(like, it) } }
             .filter { servedWaveIds.add("liked:${it.videoId}") }
             .take(LIKES_PER_WAVE)
@@ -144,7 +158,7 @@ object SourceRadio {
         val result = favourites + extras + rest
         TrackLog.d(
             "Playa",
-            "wave radio: personal rotor → ${rows.size} tracks, ${result.size} after ratings, " +
+            "wave radio: personal rotor → ${rows.size} tracks, ${result.size} after ratings/dedup, " +
                 "cursor ${cursor ?: "reset"}",
         )
         return result
@@ -166,13 +180,14 @@ object SourceRadio {
             .let { if (it <= 0) "" else (it / 1000 / 2).toString() }
 
         val rows = coroutineScope {
-            SourceRegistry.active()
+            val nonYouTube = SourceRegistry.active()
                 .filter { it.kind != SourceKind.YOUTUBE }
                 .sortedBy { it.kind.rank }
-                .filter { source ->
-                    val until = slowSources[source.configId] ?: 0L
-                    now >= until
-                }
+            val fastSources = nonYouTube.filter { source ->
+                val until = slowSources[source.configId] ?: 0L
+                now >= until
+            }
+            fastSources.ifEmpty { nonYouTube }
                 .take(SOURCES_PER_SEED)
                 .map { source ->
                     async {
@@ -180,6 +195,7 @@ object SourceRadio {
                         val rows = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
                             runCatching { source.search(query, limit) }
                                 .onFailure {
+                                    if (it is CancellationException) throw it
                                     TrackLog.d("Playa", "wave radio: ${source.displayName} failed: ${it.message}")
                                 }
                                 .getOrDefault(emptyList())
@@ -206,5 +222,36 @@ object SourceRadio {
         if (cache.size > 32) cache.clear()
         cache[cacheKey] = now to rows
         return rows
+    }
+
+    /**
+     * Fetches related tracks from [seed] and distinct-artist [neighbors] in
+     * parallel, interleaving results so a station keeps variety even when
+     * YouTube's watch queue is unavailable.
+     */
+    suspend fun relatedDiverse(seed: Song, neighbors: List<Song>, limit: Int): List<Song> {
+        val seenArtists = HashSet<String>().apply {
+            normalizedArtistName(seed.artist).takeIf { it.isNotEmpty() }?.let(::add)
+        }
+        val extraSeeds = neighbors.asSequence()
+            .filter { it.artist.isNotBlank() && it.videoId != seed.videoId }
+            .filter { seenArtists.add(normalizedArtistName(it.artist)) }
+            .take(3)
+            .toList()
+        val allSeeds = listOf(seed) + extraSeeds
+        val perSeedLimit = (limit / allSeeds.size).coerceAtLeast(6)
+        val batches = coroutineScope {
+            allSeeds.map { candidate -> async { related(candidate, perSeedLimit) } }.awaitAll()
+        }
+        val out = ArrayList<Song>(limit * 2)
+        val seenIds = HashSet<String>()
+        val maxLen = batches.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until maxLen) {
+            for (batch in batches) {
+                val track = batch.getOrNull(i) ?: continue
+                if (seenIds.add(track.videoId)) out += track
+            }
+        }
+        return out
     }
 }

@@ -6,6 +6,7 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.rentalx.playa.data.DebugLog as Log
 import com.rentalx.playa.data.settings.AppSettings
@@ -205,6 +206,10 @@ object DownloadStore {
                     file.parentFile?.deleteRecursively() == true
                 } else file.delete()
             } == true
+        } else if (DocumentsContract.isDocumentUri(context, uri)) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                .getOrDefault(false) ||
+                context.contentResolver.delete(uri, null, null) > 0
         } else {
             context.contentResolver.delete(uri, null, null) > 0
         }

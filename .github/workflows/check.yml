@@ -40,16 +40,19 @@ jobs:
           mkdir -p ~/.android
           echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
 
+      - name: Install Android SDK packages
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          MANAGER="$(find "$SDK" -path '*cmdline-tools*/bin/sdkmanager' 2>/dev/null | head -1)"
+          if [ -n "$MANAGER" ]; then
+            yes | "$MANAGER" --licenses > /dev/null 2>&1 || true
+            yes | "$MANAGER" "platforms;android-37" "build-tools;37.0.0" || true
+          fi
+
       - run: chmod +x gradlew
 
       - name: Tests
-        run: ./gradlew testDevDebugUnitTest
-
-      # The APK itself is built by the "Android Debug APK" workflow, for the
-      # phone only. Assembling every module here as well meant the TV app's
-      # native build plus four split APKs on one runner, and packaging died
-      # with four anonymous splitter failures — a cost with no signal in it, on
-      # a check workflow whose job is the tests.
+        run: ./gradlew :shared:jvmTest :sharedUi:jvmTest :app:testDevDebugUnitTest
 
       - name: Upload test reports
         if: failure()
@@ -74,4 +77,40 @@ jobs:
 
       - run: go build ./...
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
+
+  flashmusic:
+    name: FlashMusic · Go
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flashmusic
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: flashmusic/go.mod
+          cache-dependency-path: flashmusic/go.sum
+
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  streamer:
+    name: Streamer · Go
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamer
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: streamer/go.mod
+          cache-dependency-path: streamer/go.sum
+
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -race ./...

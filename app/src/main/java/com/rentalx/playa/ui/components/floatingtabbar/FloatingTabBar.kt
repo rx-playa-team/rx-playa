@@ -114,7 +114,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.ui.components.GlassSpring
+import com.rentalx.playa.ui.components.GlassTier
 import com.rentalx.playa.ui.components.LocalGlassExport
+import com.rentalx.playa.ui.components.LocalGlassTier
 import com.rentalx.playa.ui.components.backdrop.backdrops.layerBackdrop
 import com.rentalx.playa.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.rentalx.playa.ui.components.isGlassSupported
@@ -497,9 +499,12 @@ private fun SharedTransitionScope.InlineTab(
                 animatedVisibilityScope = animatedVisibilityScope,
                 zIndexInOverlay = 1f
             )
-            .shadow(
-                shape = shapes.tabBarShape,
-                elevation = elevations.inlineElevation
+            .then(
+                if (elevations.inlineElevation > 0.dp) {
+                    Modifier.shadow(shape = shapes.tabBarShape, elevation = elevations.inlineElevation)
+                } else {
+                    Modifier
+                }
             )
             .background(
                 color = colors.backgroundColor,
@@ -556,9 +561,12 @@ private fun SharedTransitionScope.InlineStandaloneTab(
                 animatedVisibilityScope = animatedVisibilityScope,
                 zIndexInOverlay = 1f
             )
-            .shadow(
-                shape = shapes.standaloneTabShape,
-                elevation = elevations.inlineElevation
+            .then(
+                if (elevations.inlineElevation > 0.dp) {
+                    Modifier.shadow(shape = shapes.standaloneTabShape, elevation = elevations.inlineElevation)
+                } else {
+                    Modifier
+                }
             )
             .background(
                 color = colors.backgroundColor,
@@ -604,9 +612,12 @@ private fun SharedTransitionScope.InlineAccessory(
             accessory(
                 Modifier
                     .fillMaxSize()
-                    .shadow(
-                        shape = shapes.accessoryShape,
-                        elevation = elevations.inlineElevation
+                    .then(
+                        if (elevations.inlineElevation > 0.dp) {
+                            Modifier.shadow(shape = shapes.accessoryShape, elevation = elevations.inlineElevation)
+                        } else {
+                            Modifier
+                        }
                     )
                     .background(color = colors.accessoryBackgroundColor, shapes.accessoryShape)
                     .clip(shapes.accessoryShape),
@@ -722,9 +733,12 @@ private fun SharedTransitionScope.ExpandedAccessory(
     ) {
         accessory(
             Modifier
-                .shadow(
-                    shape = shapes.accessoryShape,
-                    elevation = elevations.expandedElevation
+                .then(
+                    if (elevations.expandedElevation > 0.dp) {
+                        Modifier.shadow(shape = shapes.accessoryShape, elevation = elevations.expandedElevation)
+                    } else {
+                        Modifier
+                    }
                 )
                 .background(color = colors.accessoryBackgroundColor, shapes.accessoryShape)
                 .clip(shapes.accessoryShape),
@@ -747,6 +761,7 @@ private fun SharedTransitionScope.ExpandedTabs(
     val inlineTab = scope.getInlineTab(selectedTabKey)
     val selectedTabIndex = scope.tabs.indexOfFirst { it.key == selectedTabKey }
     val currentSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
+    val currentScope by rememberUpdatedState(scope)
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val selectionSpec: AnimationSpec<Float> = if (reduceAnimation) {
@@ -761,7 +776,8 @@ private fun SharedTransitionScope.ExpandedTabs(
     pill.reduceMotion = reduceAnimation
     // The lens samples the recorded page, and "reduce dynamic blur" stops that
     // recording. There the flat pill carries the whole motion on its own.
-    val glassPill = isGlassSupported() && !reduceDynamicBlur
+    val glassTier = LocalGlassTier.current
+    val glassPill = isGlassSupported() && !reduceDynamicBlur && glassTier == GlassTier.FULL
     val barGlass = rememberLayerBackdrop()
     val tabRow = rememberLayerBackdrop()
 
@@ -826,6 +842,9 @@ private fun SharedTransitionScope.ExpandedTabs(
 
     // Unclipped: the lifted pill stands past the bar's edges, so it is drawn
     // here, over the bar, rather than inside the bar's clip.
+    val exportActive = glassPill && !pill.isFlat
+    barGlass.paused = !exportActive
+    tabRow.paused = !exportActive
     Box(
         modifier = modifier
             .sharedElement(
@@ -834,13 +853,17 @@ private fun SharedTransitionScope.ExpandedTabs(
                 zIndexInOverlay = 1f
             )
     ) {
-        // The bar's glass is exported for the lens to refract.
-        CompositionLocalProvider(LocalGlassExport provides barGlass) {
+        // Provide barGlass whenever glassPill is active, while pausing offscreen
+        // captures at rest so lifting the pill on press/drag captures immediately.
+        CompositionLocalProvider(LocalGlassExport provides (if (glassPill) barGlass else null)) {
             Box(
                 modifier = Modifier
-                    .shadow(
-                        shape = shapes.tabBarShape,
-                        elevation = elevations.expandedElevation
+                    .then(
+                        if (elevations.expandedElevation > 0.dp) {
+                            Modifier.shadow(shape = shapes.tabBarShape, elevation = elevations.expandedElevation)
+                        } else {
+                            Modifier
+                        }
                     )
                     .background(
                         color = colors.backgroundColor,
@@ -849,7 +872,6 @@ private fun SharedTransitionScope.ExpandedTabs(
                     .clip(shapes.tabBarShape)
                     .then(tabBarContentModifier())
                     .padding(contentPadding)
-                    .animateContentSize()
             ) {
                 if (showPill && (!glassPill || pill.isFlat)) {
                     FlatSelectionPill(
@@ -896,19 +918,26 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 onDragEnd = {
                                     if (!holding) return@detectHorizontalDragGestures
                                     holding = false
+                                    val tabs = currentScope.tabs
+                                    if (tabs.isEmpty()) {
+                                        pill.release(currentSelectedTabIndex)
+                                        return@detectHorizontalDragGestures
+                                    }
                                     val absoluteIndexFloat = (dragStartIndex + totalDrag / step)
-                                        .coerceIn(0f, scope.tabs.lastIndex.toFloat())
+                                        .coerceIn(0f, tabs.lastIndex.toFloat())
                                     val newIndex = absoluteIndexFloat.roundToInt()
                                     pill.release(newIndex)
                                     if (newIndex != currentSelectedTabIndex) {
-                                        scope.tabs[newIndex].onClick()
+                                        tabs[newIndex].onClick()
                                     }
                                 },
                                 onHorizontalDrag = { _, delta ->
                                     if (!holding) return@detectHorizontalDragGestures
+                                    val tabs = currentScope.tabs
+                                    if (tabs.isEmpty()) return@detectHorizontalDragGestures
                                     totalDrag += delta * direction
                                     val absoluteIndexFloat = (dragStartIndex + totalDrag / step)
-                                        .coerceIn(0f, scope.tabs.lastIndex.toFloat())
+                                        .coerceIn(0f, tabs.lastIndex.toFloat())
                                     pill.dragTo(absoluteIndexFloat)
 
                                     val approximateTab = absoluteIndexFloat.roundToInt()
@@ -1017,9 +1046,12 @@ private fun SharedTransitionScope.ExpandedStandaloneTab(
                 animatedVisibilityScope = animatedVisibilityScope,
                 zIndexInOverlay = 1f
             )
-            .shadow(
-                shape = shapes.standaloneTabShape,
-                elevation = elevations.expandedElevation
+            .then(
+                if (elevations.expandedElevation > 0.dp) {
+                    Modifier.shadow(shape = shapes.standaloneTabShape, elevation = elevations.expandedElevation)
+                } else {
+                    Modifier
+                }
             )
             .background(
                 color = colors.backgroundColor,
@@ -1111,40 +1143,8 @@ private fun Modifier.animateEnterExitTab(
             }
         }
 
-        // 12dp, down from the library's 50. A tab glyph is 28dp across, so a 50dp
-        // radius is twice the thing it is blurring — everything past about half
-        // the element's width has already dissolved it to nothing and is spent
-        // on a wider and wider sample of empty space. 12 reaches the same nothing
-        // over a quarter of the area, and there are six of these running at once
-        // in the middle of the fold, over glass that is sampling the screen.
-        val blurRadius = with(LocalDensity.current) { 12.dp.toPx() }
-        val animatedBlur by transition.animateFloat(
-            transitionSpec = {
-                keyframes {
-                    durationMillis = durationMs
-                    if (targetState == EnterExitState.Visible) {
-                        blurRadius atFraction enterStartFraction using FastOutSlowInEasing
-                        0f atFraction enterEndFraction
-                    }
-                }
-            }
-        ) { targetState ->
-            when (targetState) {
-                EnterExitState.Visible -> 0f
-                else -> blurRadius
-            }
-        }
-
         graphicsLayer {
             alpha = animatedAlpha
-            // Null at rest, rather than a zero-radius BlurEffect. A layer holding
-            // any render effect at all is composited offscreen for as long as it
-            // holds one, so the library's unconditional BlurEffect(0, 0) bought
-            // every tab glyph and every tab label a permanent offscreen buffer to
-            // pay for a blur of nothing — on a bar that is on screen the whole
-            // time the app is.
-            renderEffect =
-                if (animatedBlur > 0f) BlurEffect(animatedBlur, animatedBlur) else null
         }
     }
 }

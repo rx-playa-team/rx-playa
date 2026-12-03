@@ -121,11 +121,11 @@ object BrowserSession {
                     // `.google.com` is not removed by expiring it on the host, and
                     // which of the two a given cookie used is not recorded here.
                     val expired = "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
-                    add(origin to "$expired; Path=/")
-                    add(origin to "$expired; Path=/; Domain=$host")
-                    add(origin to "$expired; Path=/; Domain=.$host")
-                    add(origin to "$expired; Path=/accounts")
-                    add(origin to "$expired; Path=/ServiceLogin")
+                    add(origin to "$expired; Path=/; Secure")
+                    add(origin to "$expired; Path=/; Domain=$host; Secure")
+                    add(origin to "$expired; Path=/; Domain=.$host; Secure")
+                    add(origin to "$expired; Path=/accounts; Secure")
+                    add(origin to "$expired; Path=/ServiceLogin; Secure")
                 }
             }
         }

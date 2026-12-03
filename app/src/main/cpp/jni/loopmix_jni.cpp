@@ -6,7 +6,12 @@
 #include <jni.h>
 
 #include <algorithm>
-#include <new>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 
 #include "loopmix/loop_mix_renderer.h"
 
@@ -16,11 +21,20 @@ using playa::loopmix::Renderer;
 
 namespace {
 
-Renderer* From(jlong handle) { return reinterpret_cast<Renderer*>(handle); }
+std::mutex gHandlesMutex;
+std::unordered_map<jlong, std::shared_ptr<Renderer>> gHandles;
+std::atomic<jlong> gNextHandle{1};
 
-Deck* DeckOf(jlong handle, jint index) {
-  if (handle == 0 || index < 0 || index > 1) return nullptr;
-  return &From(handle)->deck(index);
+std::shared_ptr<Renderer> Lookup(jlong handle) {
+  if (handle == 0) return nullptr;
+  std::lock_guard<std::mutex> lock(gHandlesMutex);
+  auto it = gHandles.find(handle);
+  return it != gHandles.end() ? it->second : nullptr;
+}
+
+Deck* DeckOf(const std::shared_ptr<Renderer>& renderer, jint index) {
+  if (!renderer || index < 0 || index > 1) return nullptr;
+  return &renderer->deck(index);
 }
 
 }  // namespace
@@ -29,12 +43,30 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeCreate(JNIEnv*, jclass, jint sampleRate) {
-  return reinterpret_cast<jlong>(new (std::nothrow) Renderer(sampleRate));
+  if (sampleRate <= 0) return 0;
+  std::shared_ptr<Renderer> renderer;
+  try {
+    renderer = std::make_shared<Renderer>(sampleRate);
+  } catch (...) {
+    return 0;
+  }
+  const jlong handle = gNextHandle.fetch_add(1, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> lock(gHandlesMutex);
+  gHandles.emplace(handle, std::move(renderer));
+  return handle;
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeDestroy(JNIEnv*, jclass, jlong handle) {
-  delete From(handle);
+  if (handle == 0) return;
+  std::shared_ptr<Renderer> renderer;
+  {
+    std::lock_guard<std::mutex> lock(gHandlesMutex);
+    auto it = gHandles.find(handle);
+    if (it == gHandles.end()) return;
+    renderer = std::move(it->second);
+    gHandles.erase(it);
+  }
 }
 
 JNIEXPORT void JNICALL
@@ -43,13 +75,19 @@ Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetDeck(
     jdouble regionStart, jlong loopStart, jlong loopEnd, jdouble releaseAt,
     jdoubleArray knotFrames, jdoubleArray knotPositions, jboolean runOn, jdouble stopAt,
     jdouble preroll, jfloat level) {
-  Deck* deck = DeckOf(handle, index);
-  if (deck == nullptr) return;
+  auto renderer = Lookup(handle);
+  Deck* deck = DeckOf(renderer, index);
+  if (deck == nullptr || left == nullptr || right == nullptr ||
+      knotFrames == nullptr || knotPositions == nullptr) {
+    return;
+  }
   const jsize frames = std::min(env->GetArrayLength(left), env->GetArrayLength(right));
   deck->left.resize(frames);
   deck->right.resize(frames);
-  env->GetFloatArrayRegion(left, 0, frames, deck->left.data());
-  env->GetFloatArrayRegion(right, 0, frames, deck->right.data());
+  if (frames > 0) {
+    env->GetFloatArrayRegion(left, 0, frames, deck->left.data());
+    env->GetFloatArrayRegion(right, 0, frames, deck->right.data());
+  }
   deck->regionStart = regionStart;
   deck->loopStart = loopStart;
   deck->loopEnd = loopEnd;
@@ -57,8 +95,10 @@ Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetDeck(
   const jsize knots = std::min(env->GetArrayLength(knotFrames), env->GetArrayLength(knotPositions));
   deck->knotTimes.resize(knots);
   deck->knotPositions.resize(knots);
-  env->GetDoubleArrayRegion(knotFrames, 0, knots, deck->knotTimes.data());
-  env->GetDoubleArrayRegion(knotPositions, 0, knots, deck->knotPositions.data());
+  if (knots > 0) {
+    env->GetDoubleArrayRegion(knotFrames, 0, knots, deck->knotTimes.data());
+    env->GetDoubleArrayRegion(knotPositions, 0, knots, deck->knotPositions.data());
+  }
   deck->runOn = runOn;
   deck->stopAt = stopAt;
   deck->preroll = preroll;
@@ -69,51 +109,70 @@ JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetEnvelope(
     JNIEnv* env, jclass, jlong handle, jint index, jint kind, jdoubleArray times, jfloatArray values,
     jboolean exponential) {
-  Deck* deck = DeckOf(handle, index);
-  if (deck == nullptr) return;
+  auto renderer = Lookup(handle);
+  Deck* deck = DeckOf(renderer, index);
+  if (deck == nullptr || times == nullptr || values == nullptr) return;
   Envelope* envelope = kind == 0 ? &deck->gain : kind == 1 ? &deck->lowDb : kind == 2 ? &deck->highPassHz : nullptr;
   if (envelope == nullptr) return;
   const jsize points = std::min(env->GetArrayLength(times), env->GetArrayLength(values));
   envelope->times.resize(points);
   envelope->values.resize(points);
-  env->GetDoubleArrayRegion(times, 0, points, envelope->times.data());
-  env->GetFloatArrayRegion(values, 0, points, envelope->values.data());
+  if (points > 0) {
+    env->GetDoubleArrayRegion(times, 0, points, envelope->times.data());
+    env->GetFloatArrayRegion(values, 0, points, envelope->values.data());
+  }
   envelope->exponential = exponential;
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativePrepare(JNIEnv*, jclass, jlong handle) {
-  if (handle != 0) From(handle)->prepare();
+  if (auto renderer = Lookup(handle)) renderer->prepare();
 }
 
 JNIEXPORT jlong JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeFirstFrame(JNIEnv*, jclass, jlong handle) {
-  return handle != 0 ? From(handle)->firstFrame() : 0;
+  auto renderer = Lookup(handle);
+  return renderer ? renderer->firstFrame() : 0;
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeRender(
     JNIEnv* env, jclass, jlong handle, jlong frame, jfloatArray interleaved, jint offsetFrames, jint frames) {
-  if (handle == 0 || frames <= 0) return;
-  // Critical access: no copy of the block, and render() itself never calls back into Java.
-  auto* samples = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(interleaved, nullptr));
-  if (samples == nullptr) return;
-  From(handle)->render(frame, samples + 2 * offsetFrames, frames);
-  env->ReleasePrimitiveArrayCritical(interleaved, samples, 0);
+  if (handle == 0 || interleaved == nullptr || offsetFrames < 0 || frames <= 0) return;
+  const jsize totalSamples = env->GetArrayLength(interleaved);
+  const int64_t requiredSamples = 2LL * (static_cast<int64_t>(offsetFrames) + static_cast<int64_t>(frames));
+  if (requiredSamples > static_cast<int64_t>(totalSamples)) return;
+  auto renderer = Lookup(handle);
+  if (!renderer) return;
+
+  const size_t sampleCount = static_cast<size_t>(frames) * 2;
+  constexpr size_t kStackSamples = 2048;
+  float stackBuffer[kStackSamples];
+  float* target = stackBuffer;
+  thread_local std::vector<float> scratchBuffer;
+  if (sampleCount > kStackSamples) {
+    if (scratchBuffer.size() < sampleCount) scratchBuffer.resize(sampleCount);
+    target = scratchBuffer.data();
+  }
+  renderer->render(frame, target, frames);
+  env->SetFloatArrayRegion(interleaved, static_cast<jsize>(2LL * offsetFrames),
+                           static_cast<jsize>(sampleCount), target);
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetFadeOut(JNIEnv*, jclass, jlong handle, jint index,
                                                                         jdouble trackSeconds) {
-  Deck* deck = DeckOf(handle, index);
+  auto renderer = Lookup(handle);
+  Deck* deck = DeckOf(renderer, index);
   if (deck == nullptr) return;
   deck->fadeOutAt.store(trackSeconds < 0 ? -1.0
-                                         : deck->releasedPositionOf(trackSeconds, From(handle)->sampleRate()));
+                                         : deck->releasedPositionOf(trackSeconds, renderer->sampleRate()));
 }
 
 JNIEXPORT jdouble JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeHeard(JNIEnv*, jclass, jlong handle, jint index) {
-  Deck* deck = DeckOf(handle, index);
+  auto renderer = Lookup(handle);
+  Deck* deck = DeckOf(renderer, index);
   return deck != nullptr ? deck->heard.load() : 0.0;
 }
 

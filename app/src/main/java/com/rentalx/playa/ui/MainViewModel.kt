@@ -2669,12 +2669,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * ensures the saved entity carries real artwork and metadata instead of
      * a blank placeholder.
      */
-    fun searchFor(term: String) {
+    fun searchFor(term: String, searchLyricHits: Boolean = true) {
         _query.value = term
         searchSubmitted = true
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
-        viewModelScope.launch { publishLyricHits(term) }
+        _lyricHits.value = emptyList()
+        if (searchLyricHits) {
+            viewModelScope.launch { publishLyricHits(term) }
+        }
         // Picking a suggestion or history item is deliberate, but it must NOT
         // pollute the user's YTMusic server-side search history — only an
         // explicit keyboard submission should do that.  Use the anonymous

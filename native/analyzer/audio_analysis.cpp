@@ -246,8 +246,12 @@ double FindMixOutTime(
     if (silence_duration >= 0.3 && silence_end <= duration - 4.0) {
       const size_t before_start = index > context_windows ? index - context_windows : 0;
       const size_t after_end = std::min(levels.size(), end + context_windows);
-      const double before_peak = *std::max_element(levels.begin() + before_start, levels.begin() + index);
-      const double after_peak = *std::max_element(levels.begin() + end, levels.begin() + after_end);
+      const double before_peak = index > before_start
+        ? *std::max_element(levels.begin() + before_start, levels.begin() + index)
+        : 0.0;
+      const double after_peak = after_end > end
+        ? *std::max_element(levels.begin() + end, levels.begin() + after_end)
+        : 0.0;
       const double quiet_level = Average(levels, index, end);
       // Late gaps often separate an outro/hidden track and remain useful mix
       // points. Earlier gaps are protected when the main arrangement returns.

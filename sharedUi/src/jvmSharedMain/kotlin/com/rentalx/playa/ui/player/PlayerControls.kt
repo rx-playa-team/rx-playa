@@ -68,7 +68,6 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -99,6 +98,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.vectorResource
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -213,18 +213,15 @@ internal fun PlayerScrubber(
     onScrubFinished: () -> Unit,
     centerLabel: @Composable BoxScope.() -> Unit = {},
 ) {
-    val shown = shown()
-    // Held as a State and read only inside the bar's draw: the blend republishes
-    // every fade tick, and collecting it by value here would recompose the
-    // scrubber and its labels thirty times a second for a change only the
-    // canvas needs.
+    // Held as a State and read only inside the bar's draw / 1Hz timestamps:
+    // reading shown() directly in PlayerScrubber recomposes the whole scrubber 60-120x/s.
     val mixBlend = PlayerSettings.smartMixBlend.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
-    // One clock for the bar and the "Mixing" label, so they breathe on the same beat.
     val mixPulse = rememberMixPulse({ mixBlend.value }, enabled = !reduceAnimation)
     Column(Modifier.fillMaxWidth()) {
         ThinSlider(
-            value = shown,
+            value = 0f,
+            valueProvider = shown,
             onValueChange = onScrub,
             onValueChangeFinished = onScrubFinished,
             loading = loading,
@@ -239,21 +236,7 @@ internal fun PlayerScrubber(
                 // so pull the labels back up under it.
                 .offset(y = (-9).dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = formatTime((shown * durationMs).toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LocalPlayerTint.current.copy(alpha = 0.55f),
-                )
-                Text(
-                    text = "-" + formatTime(durationMs - (shown * durationMs).toLong()),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LocalPlayerTint.current.copy(alpha = 0.55f),
-                )
-            }
+            ScrubberTimestamps(shown = shown, durationMs = durationMs)
             // Pinned to the box's own centre rather than squeezed into the gap
             // between the two timestamps: that gap's width changes by a digit's
             // worth every time a minute rolls over. Cross-faded with "Mixing"
@@ -270,6 +253,40 @@ internal fun PlayerScrubber(
                 MixingLabel(mixPulse, Modifier.align(Alignment.Center))
             }
         }
+    }
+}
+
+/**
+ * Reads [shown] inside a 1Hz integer-second [derivedStateOf] so elapsed and
+ * remaining timestamps only recompose once per second while [ThinSlider] draws at
+ * the display refresh rate with zero recomposition.
+ */
+@Composable
+private fun ScrubberTimestamps(shown: () -> Float, durationMs: Long) {
+    val elapsedSeconds by remember(shown, durationMs) {
+        androidx.compose.runtime.derivedStateOf {
+            ((shown().coerceIn(0f, 1f)) * durationMs).toLong().coerceAtLeast(0L) / 1000L
+        }
+    }
+    val remainingSeconds by remember(shown, durationMs) {
+        androidx.compose.runtime.derivedStateOf {
+            (durationMs - (shown().coerceIn(0f, 1f) * durationMs).toLong()).coerceAtLeast(0L) / 1000L
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = formatTime(elapsedSeconds * 1000L),
+            style = MaterialTheme.typography.labelMedium,
+            color = LocalPlayerTint.current.copy(alpha = 0.55f),
+        )
+        Text(
+            text = "-" + formatTime(remainingSeconds * 1000L),
+            style = MaterialTheme.typography.labelMedium,
+            color = LocalPlayerTint.current.copy(alpha = 0.55f),
+        )
     }
 }
 
@@ -610,8 +627,10 @@ internal fun PlayerActionRow(
         // two-up capsule held it — closer in, without crowding — and they part
         // again as the queue opens to make room.
         val edgeInset = ((maxWidth - BOTTOM_ACTION_SIZE * 2 - pillWidth(3)) / 4).coerceAtLeast(0.dp)
+        // Compact landscape columns (~216-250dp) can be narrower than 282dp; keep padding >= 0
+        // and let the outer Box align glyphs cleanly without overlapping the pill.
         val compactInset = ((maxWidth - BOTTOM_ACTION_SIZE * 2 - pillWidth(2)) / 4).coerceAtLeast(0.dp)
-        val closeIn = compactInset - edgeInset
+        val closeIn = (compactInset - edgeInset).coerceAtLeast(0.dp)
         // Held as State and read only in the glyphs' placement, so the slide
         // re-places two glyphs a frame rather than recomposing and remeasuring
         // the row — the capsule's own animation included — on every one.
@@ -621,113 +640,124 @@ internal fun PlayerActionRow(
             animationSpec = tween(220),
             label = "actionRowCompact",
         )
-        Box(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = edgeInset),
-            contentAlignment = Alignment.Center,
-        ) {
+        Column(Modifier.fillMaxWidth()) {
             Box(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .offset { IntOffset((closeIn.toPx() * compactness.value).roundToInt(), 0) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = edgeInset),
+                contentAlignment = Alignment.Center,
             ) {
-                BottomGlyph(
-                    icon = PlayaIcons.LyricsQuote,
-                    contentDescription = stringResource(if (lyricsOpen) Res.string.close_lyrics else Res.string.open_lyrics),
-                    // Lyrics and the queue are two things to show in one place, so
-                    // opening either closes the other; lit to say which is up.
-                    onClick = onToggleLyrics,
-                    highlighted = lyricsOpen,
-                )
-            }
-            AnimatedContent(
-                targetState = queueOpen,
-                transitionSpec = {
-                    (fadeIn(tween(180, delayMillis = 140)) togetherWith fadeOut(tween(140)))
-                        // Unclipped: the capsule's own rounded ends are what
-                        // the eye follows through the width change, and the
-                        // default clip cuts them square while it happens.
-                        .using(SizeTransform(clip = false) { _, _ -> tween(220) })
-                },
-                label = "playerBottomPill",
-            ) { showQueueModes ->
-                if (showQueueModes) {
-                    // Spaced the same as the output/party capsule, so the two
-                    // read as one control growing a segment.
-                    Pill {
-                        PillSegment(
-                            icon = PlayaIcons.Shuffle,
-                            contentDescription = stringResource(
-                                if (shuffleEnabled) Res.string.shuffle_on else Res.string.shuffle_off,
-                            ),
-                            onClick = onToggleShuffle,
-                            highlighted = shuffleEnabled,
-                            haptic = if (shuffleEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
-                            tapWindowMs = SHUFFLE_TAP_WINDOW_MS,
-                        )
-                        PillDivider()
-                        PillSegment(
-                            icon = if (repeatMode == RepeatModes.ONE) null else PlayaIcons.Repeat,
-                            label = if (repeatMode == RepeatModes.ONE) "1" else null,
-                            contentDescription = when (repeatMode) {
-                                RepeatModes.ONE -> stringResource(Res.string.repeat_one)
-                                RepeatModes.ALL -> stringResource(Res.string.repeat_all)
-                                else -> stringResource(Res.string.repeat_off)
-                            },
-                            onClick = onCycleRepeat,
-                            highlighted = repeatMode != RepeatModes.OFF,
-                            // Three states, so the buzz tracks the edges of the
-                            // cycle: leaving off rises, returning to off falls,
-                            // and the step between the two repeat modes is just
-                            // a selection.
-                            haptic = when (repeatMode) {
-                                RepeatModes.OFF -> Haptic.ToggleOn
-                                RepeatModes.ONE -> Haptic.ToggleOff
-                                else -> Haptic.Select
-                            },
-                        )
-                        PillDivider()
-                        PillSegment(
-                            icon = PlayaIcons.Infinity,
-                            contentDescription = stringResource(
-                                if (autoplayEnabled) Res.string.autoplay_on else Res.string.autoplay_off,
-                            ),
-                            onClick = onToggleAutoplay,
-                            highlighted = autoplayEnabled,
-                            haptic = if (autoplayEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
-                            tapWindowMs = AUTOPLAY_TAP_WINDOW_MS,
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .offset { IntOffset((closeIn.toPx() * compactness.value).roundToInt(), 0) },
+                ) {
+                    BottomGlyph(
+                        icon = PlayaIcons.LyricsQuote,
+                        contentDescription = stringResource(if (lyricsOpen) Res.string.close_lyrics else Res.string.open_lyrics),
+                        // Lyrics and the queue are two things to show in one place, so
+                        // opening either closes the other; lit to say which is up.
+                        onClick = onToggleLyrics,
+                        highlighted = lyricsOpen,
+                    )
+                }
+                AnimatedContent(
+                    targetState = queueOpen,
+                    transitionSpec = {
+                        (fadeIn(tween(180, delayMillis = 140)) togetherWith fadeOut(tween(140)))
+                            // Unclipped: the capsule's own rounded ends are what
+                            // the eye follows through the width change, and the
+                            // default clip cuts them square while it happens.
+                            .using(SizeTransform(clip = false) { _, _ -> tween(220) })
+                    },
+                    label = "playerBottomPill",
+                ) { showQueueModes ->
+                    if (showQueueModes) {
+                        // Spaced the same as the output/party capsule, so the two
+                        // read as one control growing a segment.
+                        Pill {
+                            PillSegment(
+                                icon = PlayaIcons.Shuffle,
+                                contentDescription = stringResource(
+                                    if (shuffleEnabled) Res.string.shuffle_on else Res.string.shuffle_off,
+                                ),
+                                onClick = onToggleShuffle,
+                                highlighted = shuffleEnabled,
+                                haptic = if (shuffleEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
+                                tapWindowMs = SHUFFLE_TAP_WINDOW_MS,
+                            )
+                            PillDivider()
+                            PillSegment(
+                                icon = if (repeatMode == RepeatModes.ONE) null else PlayaIcons.Repeat,
+                                label = if (repeatMode == RepeatModes.ONE) "1" else null,
+                                contentDescription = when (repeatMode) {
+                                    RepeatModes.ONE -> stringResource(Res.string.repeat_one)
+                                    RepeatModes.ALL -> stringResource(Res.string.repeat_all)
+                                    else -> stringResource(Res.string.repeat_off)
+                                },
+                                onClick = onCycleRepeat,
+                                highlighted = repeatMode != RepeatModes.OFF,
+                                // Three states, so the buzz tracks the edges of the
+                                // cycle: leaving off rises, returning to off falls,
+                                // and the step between the two repeat modes is just
+                                // a selection.
+                                haptic = when (repeatMode) {
+                                    RepeatModes.OFF -> Haptic.ToggleOn
+                                    RepeatModes.ONE -> Haptic.ToggleOff
+                                    else -> Haptic.Select
+                                },
+                            )
+                            PillDivider()
+                            PillSegment(
+                                icon = PlayaIcons.Infinity,
+                                contentDescription = stringResource(
+                                    if (autoplayEnabled) Res.string.autoplay_on else Res.string.autoplay_off,
+                                ),
+                                onClick = onToggleAutoplay,
+                                highlighted = autoplayEnabled,
+                                haptic = if (autoplayEnabled) Haptic.ToggleOff else Haptic.ToggleOn,
+                                tapWindowMs = AUTOPLAY_TAP_WINDOW_MS,
+                            )
+                        }
+                    } else {
+                        OutputPartyPill(
+                            onOutput = onOpenOutput,
+                            onParty = onListenTogether,
+                            onOpenMembers = onOpenListenTogetherMembers,
                         )
                     }
-                } else {
-                    OutputPartyPill(
-                        onOutput = onOpenOutput,
-                        onParty = onListenTogether,
-                        onOpenMembers = onOpenListenTogetherMembers,
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .offset { IntOffset(-(closeIn.toPx() * compactness.value).roundToInt(), 0) },
+                ) {
+                    BottomGlyph(
+                        icon = PlayaIcons.Queue,
+                        contentDescription = stringResource(Res.string.up_next),
+                        onClick = onToggleQueue,
+                        highlighted = queueOpen,
+                        haptic = if (queueOpen) Haptic.Tap else Haptic.Expand,
                     )
                 }
             }
-            Box(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .offset { IntOffset(-(closeIn.toPx() * compactness.value).roundToInt(), 0) },
-            ) {
-                BottomGlyph(
-                    icon = PlayaIcons.Queue,
-                    contentDescription = stringResource(Res.string.up_next),
-                    onClick = onToggleQueue,
-                    highlighted = queueOpen,
-                    haptic = if (queueOpen) Haptic.Tap else Haptic.Expand,
-                )
-                // The speed hangs *under* the queue button without taking part in
-                // the row's layout: it is drawn past the glyph's bottom edge, so
-                // the row keeps its height and none of the three glyphs move when
-                // a track is slowed. It overlays the empty band between the row and
-                // the output caption, at the row's own right edge.
-                PlaybackSpeedChip(
-                    onClick = onOpenSpeed,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .offset(y = BOTTOM_ACTION_SIZE),
-                )
+            // Dedicated full-width slot below the action row so the chip sits
+            // centered beneath the capsule, above [OutputCaption], with full
+            // clickable bounds and without shifting any glyph horizontally.
+            Layout(
+                content = { PlaybackSpeedChip(onClick = onOpenSpeed) },
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            ) { measurables, constraints ->
+                val chip = measurables.firstOrNull()
+                    ?.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                val slotHeight = maxOf(SPEED_CHIP_SLOT_HEIGHT.roundToPx(), chip?.height ?: 0)
+                layout(constraints.maxWidth, slotHeight) {
+                    if (chip != null) {
+                        val x = ((constraints.maxWidth - chip.width) / 2f)
+                            .roundToInt()
+                            .coerceAtLeast(0)
+                        val y = ((slotHeight - chip.height) / 2f).roundToInt().coerceAtLeast(0)
+                        chip.placeRelative(x, y)
+                    }
+                }
             }
         }
     }
@@ -842,6 +872,9 @@ private val PLAYER_SKIP_TOUCH_SIZE = 53.dp
 private const val PLAYER_SKIP_HEIGHT_SCALE = 0.85f
 
 private val BOTTOM_ACTION_SIZE = 44.dp
+
+/** Reserved height below [PlayerActionRow] for [PlaybackSpeedChip]. */
+private val SPEED_CHIP_SLOT_HEIGHT = 22.dp
 
 /** What the lyrics and queue glyphs are drawn at inside [BOTTOM_ACTION_SIZE]. */
 private val BOTTOM_ICON_SIZE = 26.dp
@@ -1005,11 +1038,9 @@ private fun OutputPartyPill(
 @Composable
 private fun rememberOutputGlyph(): OutputGlyph {
     val cast by PlayerPlatform.host.castState.collectAsStateWithLifecycle()
-    val watch by PlayerPlatform.host.watchOutput.collectAsStateWithLifecycle()
     val active = rememberAudioOutputs().firstOrNull { it.isActive }
     return when {
         cast.connectedName != null -> OutputGlyph(Icons.Rounded.CastConnected, PILL_OUTPUT_WIDE_SIZE)
-        watch.active -> OutputGlyph(Icons.Rounded.Watch, PILL_OUTPUT_TALL_SIZE)
         else -> when (active?.kind) {
             // No active row is the phone too — the caption under the pill
             // says "This phone" in the same case. Cast rather than a phone:
@@ -1762,17 +1793,14 @@ private fun LosslessOrStats(
 }
 
 /**
- * The speed, when it is not 1x, as a chip at the end of the scrubber's foot.
+ * The current playback speed as a compact pill centered above [OutputCaption].
  *
- * Shown only when it says something: the foot is for what is worth announcing,
- * and "normal speed" is not. A tap opens [SpeedSheet], which is also where the
- * pitch switch lives, so the chip is the way back to the setting that put it
- * there.
+ * Always visible (even at 1×) as the single entry point to [SpeedSheet], where
+ * both the rate presets/slider and pitch correction live.
  */
 @Composable
 internal fun PlaybackSpeedChip(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val speed by PlayerSettings.playbackSpeed.collectAsStateWithLifecycle()
-    if (speed == 1f) return
     val haptics = rememberHaptics()
     Row(
         modifier = modifier
@@ -1785,7 +1813,7 @@ internal fun PlaybackSpeedChip(onClick: () -> Unit, modifier: Modifier = Modifie
                 haptics.play(Haptic.Select)
                 onClick()
             }
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(

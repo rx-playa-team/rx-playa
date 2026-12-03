@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cached
@@ -144,6 +145,14 @@ private const val RECENTS_TITLE = "Recents"
 private const val RECENT_TRACKS_PER_COLUMN = 4
 private const val SPOTIFY_QUICK_ITEMS = 6
 
+private val ChipPillShape = RoundedCornerShape(50)
+private val WavePlateShape = RoundedCornerShape(28.dp)
+private val QuickPlaceholderShape = RoundedCornerShape(8.dp)
+private val QuickCardShape = RoundedCornerShape(16.dp)
+private val RowArtShape = RoundedCornerShape(7.dp)
+private val HeroCardShape = RoundedCornerShape(18.dp)
+private val ShelfArtShape = RoundedCornerShape(16.dp)
+
 @Composable
 private fun SpotifyHomeHeader(
     title: String,
@@ -159,7 +168,7 @@ private fun SpotifyHomeHeader(
     onWaveClick: (() -> Unit)? = null,
 ) {
     Column(
-        Modifier.fillMaxWidth().padding(start = PAGE_GUTTER, end = PAGE_GUTTER, top = 12.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp),
     ) {
         Text(
             text = title,
@@ -167,26 +176,38 @@ private fun SpotifyHomeHeader(
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = PAGE_GUTTER),
         )
         if (!personalizationHint.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(personalizationHint, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 5, overflow = TextOverflow.Ellipsis)
+            Text(
+                personalizationHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = PAGE_GUTTER),
+            )
         }
         if (!waveLabel.isNullOrBlank() && onWaveClick != null) {
             Spacer(Modifier.height(12.dp))
-            RxWavePill(
-                label = waveLabel,
-                status = waveStatus,
-                onClick = onWaveClick,
-                isPlaying = isPlaying,
-                onToggle = onWaveToggle,
-                energy = waveEnergy,
-            )
+            Box(Modifier.padding(horizontal = PAGE_GUTTER)) {
+                RxWavePill(
+                    label = waveLabel,
+                    status = waveStatus,
+                    onClick = onWaveClick,
+                    isPlaying = isPlaying,
+                    onToggle = onWaveToggle,
+                    energy = waveEnergy,
+                )
+            }
         }
         if (labels.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 itemsIndexed(labels) { index, label ->
                     val active = index == selected
                     // The chip used to change colour in one frame, which reads as
@@ -206,16 +227,22 @@ private fun SpotifyHomeHeader(
                         label = "chipContent",
                     )
                     Surface(
-                        shape = RoundedCornerShape(50),
+                        onClick = { onSelected(index) },
+                        shape = ChipPillShape,
                         color = chipColor,
                         contentColor = chipContent,
-                        modifier = Modifier.clickable { onSelected(index) },
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -272,6 +299,7 @@ private fun RxWavePill(
 ) {
     val reduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val foreground = rememberIsForeground()
+    val scrolling = LocalArtworkScrolling.current
     // Float states rather than an Animatable: these are written once a frame and
     // read only in the draw block below.
     val phase = remember { mutableFloatStateOf(0f) }
@@ -295,12 +323,30 @@ private fun RxWavePill(
     val sheen = remember(ink) {
         Brush.verticalGradient(listOf(ink.copy(alpha = 0.10f), Color.Transparent))
     }
+    val shimmerStops = remember(ink) {
+        arrayOf(
+            0f to Color.Transparent,
+            0.5f to ink.copy(alpha = 0.16f),
+            1f to Color.Transparent,
+        )
+    }
 
     LaunchedEffect(reduceMotion, foreground, isPlaying) {
-        if (reduceMotion || !foreground) return@LaunchedEffect
+        if (reduceMotion || !foreground) {
+            beat.floatValue = 0f
+            return@LaunchedEffect
+        }
+        // Only tick frames while the station is actively playing or decaying back
+        // to rest; idling forever at 120Hz redraws Paths and invalidates Liquid Glass
+        // backdrop captures every frame for zero benefit. Also pause ticks while
+        // the feed is actively scrolling.
         var last = 0L
-        while (true) {
+        while (isPlaying || beat.floatValue > 0.002f) {
             withFrameNanos { now ->
+                if (scrolling()) {
+                    last = now
+                    return@withFrameNanos
+                }
                 val dt = if (last == 0L) {
                     1f / 60f
                 } else {
@@ -309,29 +355,20 @@ private fun RxWavePill(
                 last = now
                 val raw = if (isPlaying) energy().coerceIn(0f, 1f) else 0f
                 val current = beat.floatValue
-                // Asymmetric on purpose: the kick is on the plate almost the
-                // frame it happens (~7 ms attack), and lets go in a sixth of a
-                // second. One shared lerp in both directions is exactly what
-                // reads as "late" — the rise crawls while the fall hangs.
                 beat.floatValue = if (raw > current) {
                     current + (raw - current) * (1f - exp(-dt * 140f))
                 } else {
-                    current * exp(-dt * 8f)
+                    current * exp(-dt * 10f)
                 }
-                // Phase is accumulated from dt and only ever added to. It is
-                // never time * speed: a speed that changed with the bass did
-                // exactly that, and every drop in the music made the waves jump
-                // backwards.
                 phase.floatValue = (
                     phase.floatValue + dt * (IDLE_SPEED + 4.2f * beat.floatValue)
                     ) % TWO_PI
-                // The pass of light is slow on purpose and quickens a little
-                // with the beat: one turn takes about six seconds at rest.
                 sweep.floatValue = (
                     sweep.floatValue + dt * (0.16f + 0.12f * beat.floatValue)
                     ) % 1f
             }
         }
+        beat.floatValue = 0f
     }
 
     Box(
@@ -358,7 +395,7 @@ private fun RxWavePill(
                     )
                 }
             }
-            .clip(RoundedCornerShape(28.dp))
+            .clip(WavePlateShape)
             .background(
                 // Four stops instead of three, and the mixes are shallower: the
                 // plate should read as one lit surface with the accent running
@@ -387,11 +424,7 @@ private fun RxWavePill(
             val travel = -band + (size.width + band * 2f) * sweep.floatValue
             drawRect(
                 brush = Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Transparent,
-                        0.5f to ink.copy(alpha = 0.16f),
-                        1f to Color.Transparent,
-                    ),
+                    colorStops = shimmerStops,
                     start = Offset(travel - band, -size.height * 0.4f),
                     end = Offset(travel + band, size.height * 1.4f),
                 ),
@@ -500,7 +533,7 @@ private fun RxWavePill(
             Spacer(Modifier.width(12.dp))
             Box(
                 Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(ink.copy(alpha = 0.18f))
                     .clickable { onToggle?.invoke() ?: onClick() },
@@ -538,8 +571,8 @@ private fun SpotifyQuickGridPlaceholder() {
                     Box(
                         Modifier
                             .weight(1f)
-                            .heightIn(min = 64.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .height(72.dp)
+                            .clip(QuickCardShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                     )
                 }
@@ -558,9 +591,8 @@ private fun SpotifyQuickGrid(
         Modifier.fillMaxWidth().padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val skin = LocalMaterial3StyleEnabled.current
-        val cardShape = if (skin) RoundedCornerShape(20.dp) else RoundedCornerShape(8.dp)
-        items.chunked(2).forEach { pair ->
+        val pairs = remember(items) { items.chunked(2) }
+        pairs.forEach { pair ->
             // Intrinsic height, and every card fills it: the two tiles of a row
             // hold different numbers of lines, and left to themselves they
             // ended at different heights with the images sitting off-centre.
@@ -568,17 +600,14 @@ private fun SpotifyQuickGrid(
             // LazyColumn item measured the grid before its parent settled, and
             // the tiles drew at the wrong size until a scroll recomposed them.
             Row(
-                Modifier.fillMaxWidth().height(76.dp),
+                Modifier.fillMaxWidth().height(72.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 pair.forEach { (item, shelf) ->
                     Row(
-                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = if (skin) 72.dp else 64.dp)
-                            .clip(cardShape)
-                            .background(
-                                if (skin) MaterialTheme.colorScheme.surfaceContainer
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                            )
+                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 68.dp)
+                            .clip(QuickCardShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
                             .longPressMenuClickable(
                                 onClick = { onClick(item, shelf) },
                                 onLongClick = onLongPress?.let { handler -> { handler(item) } },
@@ -586,7 +615,7 @@ private fun SpotifyQuickGrid(
                             .contextClick { onLongPress?.invoke(item) },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val artSide = if (skin) 72.dp else 64.dp
+                        val artSide = 72.dp
                         if (item.thumbnailUrl != null) {
                             AsyncImage(
                                 model = item.thumbnailUrl.artworkAt(ROW_ART_PX),
@@ -607,7 +636,7 @@ private fun SpotifyQuickGrid(
                                 text = item.title,
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
+                                maxLines = if (item.sources.isNotEmpty()) 1 else 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (item.sources.isNotEmpty()) {
@@ -669,6 +698,7 @@ fun HomeScreen(
     leadHero: Boolean = true,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    isWavePlaying: Boolean = isPlaying,
     /**
      * The "Top Picks for You" row above Recents. Null while it has not been
      * built yet, empty when there is nothing to pick from. The row is only
@@ -736,12 +766,13 @@ fun HomeScreen(
     // The loops also hold still while the feed is being scrolled — see
     // LocalArtworkScrolling for why that is asked rather than provided.
     PausedWhileScrolling(listState) {
-
+    BoxWithConstraints(modifier = modifier) {
+        val viewportWidth = maxWidth
     PullToRefresh(
         refreshing = refreshing,
         onRefresh = onRefresh,
         state = pullState,
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
             state = listState,
@@ -769,7 +800,7 @@ fun HomeScreen(
                             waveLabel = waveLabel,
                             waveStatus = waveStatus,
                             waveEnergy = waveEnergy,
-                            isPlaying = isPlaying,
+                            isPlaying = isWavePlaying,
                             onWaveToggle = onWaveToggle,
                             onWaveClick = onWaveClick,
                         )
@@ -818,10 +849,11 @@ fun HomeScreen(
                                 listenerName = listenerName,
                                 onClick = onTopPickClick,
                                 onLongPress = onTopPickLongPress,
+                                viewportWidth = viewportWidth,
                             )
                         }
                     }
-                    topPicks == null && topPicksLoading -> topPicksSkeleton()
+                    topPicks == null && topPicksLoading -> topPicksSkeleton(viewportWidth = viewportWidth)
                 }
             }
             when (displayedState) {
@@ -876,11 +908,13 @@ fun HomeScreen(
                         currentSong = currentSong,
                         isPlaying = isPlaying,
                         firstIsHero = leadHero && !recentlyPlayedLoading,
+                        viewportWidth = viewportWidth,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
             }
         }
+    }
     }
 
     }
@@ -919,6 +953,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     firstIsHero: Boolean = true,
     onMoodClick: ((TopPickMood, String) -> Unit)? = null,
     onMoodsShowAll: () -> Unit = {},
+    viewportWidth: Dp? = null,
 ) {
     shelves.forEachIndexed { index, shelf ->
         // Find Your Mood follows the lead shelf, as on Apple Music's Home.
@@ -928,7 +963,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
             }
         }
         item(key = shelf.title + index) {
-            val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
+            val openItem = remember(onItemClick, shelf.title) { { item: ShelfItem -> onItemClick(item, shelf.title) } }
             // The section arrives, moves and leaves with the rest of the feed
             // rather than appearing between two frames — see [feedItem].
             Box(feedItem()) {
@@ -943,6 +978,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
+                        viewportWidth = viewportWidth,
                     )
                 } else if (index == 0 && firstIsHero && shelf.layout == ShelfLayout.CARDS) {
                     HeroShelf(
@@ -951,6 +987,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
+                        viewportWidth = viewportWidth,
                     )
                 } else {
                     Shelf(
@@ -974,20 +1011,21 @@ private fun RecentShelf(
     onItemLongPress: ((ShelfItem) -> Unit)?,
     currentSong: Song?,
     isPlaying: Boolean,
+    viewportWidth: Dp? = null,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
         RecentSectionHeader(title = localizeShelfTitle(shelf.title), subtitle = localizeShelfSubtitle(shelf.subtitle))
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong) { shelf.items.playingItemMatcher(currentSong) }
         // A new list of lists on every recomposition of this shelf was pure
         // garbage: the slice only changes when the shelf itself does.
         val columns = remember(shelf.items) { shelf.items.chunked(RECENT_TRACKS_PER_COLUMN) }
-        BoxWithConstraints {
-            val columnWidth = trackColumnWidth(maxWidth)
+        val renderRow: @Composable (Dp) -> Unit = { availableWidth ->
+            val columnWidth = trackColumnWidth(availableWidth)
             ShelfRow(
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(columns) { column ->
+                items(columns, key = { it.firstOrNull()?.shelfKey() ?: it.hashCode() }) { column ->
                     Column(Modifier.width(columnWidth)) {
                         column.forEach { item ->
                             // One lookup per row: the matcher walks the whole
@@ -1006,6 +1044,11 @@ private fun RecentShelf(
                 }
             }
         }
+        if (viewportWidth != null) {
+            renderRow(viewportWidth)
+        } else {
+            BoxWithConstraints { renderRow(maxWidth) }
+        }
     }
 }
 
@@ -1018,7 +1061,7 @@ private fun RecentSectionHeader(title: String, subtitle: String) {
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.W700),
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1089,8 +1132,8 @@ fun CompactTrackRow(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .matchParentSize()
-                    .clip(RoundedCornerShape(7.dp))
-                    .thumbnailBorder(RoundedCornerShape(7.dp))
+                    .clip(RowArtShape)
+                    .thumbnailBorder(RowArtShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
             if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
@@ -1173,11 +1216,7 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
         Column(Modifier.weight(1f)) {
             Text(
                 text = displayTitle,
-                style = if (LocalMaterial3StyleEnabled.current) {
-                    MaterialTheme.typography.headlineSmall
-                } else {
-                    MaterialTheme.typography.titleMedium
-                },
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.W700),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1198,8 +1237,9 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onShowAll)
-                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
             )
         }
     }
@@ -1336,23 +1376,35 @@ internal fun localizeShelfSubtitle(subtitle: String): String {
 internal fun localizeCardSubtitle(subtitle: String): String {
     if (subtitle.isBlank()) return subtitle
     val delimiter = " • "
-    val parts = subtitle.split(delimiter)
-    val songLabel = stringResource(Res.string.shelf_song_item)
-    val singleLabel = stringResource(Res.string.shelf_single)
-    val chartLabel = stringResource(Res.string.shelf_chart)
-    val playlistLabel = stringResource(Res.string.playlist)
+    val lowerAll = subtitle.lowercase(Locale.ROOT)
+    val maybeTranslatable = lowerAll.contains(delimiter) ||
+        lowerAll == "song" || lowerAll == "titre" || lowerAll == "bài hát" || lowerAll == "曲" ||
+        lowerAll == "single" || lowerAll == "đĩa đơn" || lowerAll == "シングル" ||
+        lowerAll == "chart" || lowerAll == "bảng xếp hạng" || lowerAll == "チャート" ||
+        lowerAll == "playlist" || lowerAll == "danh sách phát" || lowerAll == "再生リスト" ||
+        lowerAll.endsWith(" views") || lowerAll.endsWith(" view") || lowerAll.endsWith(" lượt xem") ||
+        lowerAll.endsWith(" plays") || lowerAll.endsWith(" play") || lowerAll.endsWith(" lượt phát") ||
+        lowerAll.endsWith(" songs") || lowerAll.endsWith(" song") || lowerAll.endsWith(" bài hát") ||
+        lowerAll.endsWith("視聴") || lowerAll.endsWith("再生") || lowerAll.endsWith("曲")
+    if (!maybeTranslatable) return subtitle
+
+    val parts = if (subtitle.contains(delimiter)) subtitle.split(delimiter) else listOf(subtitle)
     val localizedParts = parts.map { part ->
         val trimmed = part.trim()
         val lower = trimmed.lowercase(Locale.ROOT)
         when {
             trimmed.equals("Song", ignoreCase = true) || trimmed.equals("Titre", ignoreCase = true) ||
-                trimmed.equals("Bài hát", ignoreCase = true) || trimmed.equals("曲", ignoreCase = true) -> songLabel
+                trimmed.equals("Bài hát", ignoreCase = true) || trimmed.equals("曲", ignoreCase = true) ->
+                stringResource(Res.string.shelf_song_item)
             trimmed.equals("Single", ignoreCase = true) || trimmed.equals("Đĩa đơn", ignoreCase = true) ||
-                trimmed.equals("シングル", ignoreCase = true) -> singleLabel
+                trimmed.equals("シングル", ignoreCase = true) ->
+                stringResource(Res.string.shelf_single)
             trimmed.equals("Chart", ignoreCase = true) || trimmed.equals("Bảng xếp hạng", ignoreCase = true) ||
-                trimmed.equals("チャート", ignoreCase = true) -> chartLabel
+                trimmed.equals("チャート", ignoreCase = true) ->
+                stringResource(Res.string.shelf_chart)
             trimmed.equals("Playlist", ignoreCase = true) || trimmed.equals("Danh sách phát", ignoreCase = true) ||
-                trimmed.equals("再生リスト", ignoreCase = true) -> playlistLabel
+                trimmed.equals("再生リスト", ignoreCase = true) ->
+                stringResource(Res.string.playlist)
             lower.endsWith(" views") || lower.endsWith(" view") || lower.endsWith(" lượt xem") ||
                 lower.endsWith(" 回視聴") || lower.endsWith("回視聴") -> {
                 val count = trimmed.substringBeforeLast(' ', "").trim()
@@ -1381,16 +1433,17 @@ private fun HeroShelf(
     onItemLongPress: ((ShelfItem) -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    viewportWidth: Dp? = null,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong) { shelf.items.playingItemMatcher(currentSong) }
         // Measured rather than taken as a share of the parent, because the card
         // has a ceiling as well as a fraction — see [heroCardWidth]. A fixed
         // width is also the only one of the two the aspect ratio below can turn
         // into a height, so the card keeps its shape however it was arrived at.
-        BoxWithConstraints {
-            val cardWidth = heroCardWidth(maxWidth)
+        val renderRow: @Composable (Dp) -> Unit = { availableWidth ->
+            val cardWidth = heroCardWidth(availableWidth)
             ShelfRow(
                 state = rememberLazyListState(),
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -1407,6 +1460,11 @@ private fun HeroShelf(
                     )
                 }
             }
+        }
+        if (viewportWidth != null) {
+            renderRow(viewportWidth)
+        } else {
+            BoxWithConstraints { renderRow(maxWidth) }
         }
     }
 }
@@ -1425,8 +1483,8 @@ private fun HeroCard(
     Box(
         modifier = modifier
             .aspectRatio(HERO_CARD_RATIO)
-            .clip(RoundedCornerShape(18.dp))
-            .thumbnailBorder(RoundedCornerShape(18.dp))
+            .clip(HeroCardShape)
+            .thumbnailBorder(HeroCardShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress),
@@ -1489,7 +1547,7 @@ internal fun Shelf(
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong) { shelf.items.playingItemMatcher(currentSong) }
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1678,7 +1736,7 @@ private fun ServiceCard(colors: List<Color>, trackKey: String, icon: ImageVector
         MeshGradientBackground(
             palette = palette,
             trackKey = trackKey,
-            continuous = true,
+            continuous = false,
             blurRadius = 24.dp,
         )
         Icon(
@@ -1698,7 +1756,7 @@ private fun ServiceCard(colors: List<Color>, trackKey: String, icon: ImageVector
  * softer shape the appearance it follows is known for.
  */
 @Composable
-private fun shelfArtShape() = RoundedCornerShape(if (LocalMaterial3StyleEnabled.current) 20.dp else 12.dp)
+private fun shelfArtShape() = ShelfArtShape
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1730,7 +1788,7 @@ internal fun ShelfCard(
                     MeshGradientBackground(
                         palette = palette,
                         trackKey = "local:downloads",
-                        continuous = true,
+                        continuous = false,
                         blurRadius = 24.dp,
                     )
                     Icon(

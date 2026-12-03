@@ -1,26 +1,21 @@
 # Code of Conduct
 
+## Our Pledge
+
+We as contributors and maintainers of **RX Playa** pledge to make participation in our community a harassment-free, welcoming, and respectful experience for everyone, regardless of age, body size, disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, religion, or sexual identity and orientation.
+
 ## Expected Behavior
-Contributors and maintainers participating in Playa discussions, issues, and pull requests are expected to:
-- Communicate constructively and professionally.
-- Treat fellow contributors, maintainers, and users with respect.
-- Focus on technical merits and what is best for the project.
-- Gracefully accept constructive criticism.
+
+- Be respectful and constructive in code reviews, issue discussions, and pull requests.
+- Focus on technical merit, user experience, and maintainability.
+- Respect differing viewpoints and experiences, and accept constructive feedback gracefully.
 
 ## Unacceptable Behavior
-The following behaviors are unacceptable within the project:
-- Harassment, derogatory comments, or personal attacks.
-- Trolling, insulting, or disruptive behavior.
-- Publishing private information without explicit permission.
-- Unwelcome sexual attention, advances, or inappropriate language.
 
-## Reporting
-If you experience or witness unacceptable behavior, report it privately to the project maintainer:
-- Contact the maintainers through the project issue tracker.
-
-Reports will be handled privately and with appropriate discretion.
+- Harassment, personal attacks, trolling, or discriminatory remarks.
+- Publishing private information of others without explicit permission.
+- Any conduct that could reasonably be considered inappropriate in a professional open-source setting.
 
 ## Enforcement
-The project maintainer reserves the right to:
-- Remove, edit, or reject comments, commits, code, issues, or pull requests that violate this code of conduct.
-- Temporarily or permanently restrict or block participation in project repositories for repeated or severe violations.
+
+Project maintainers are responsible for clarifying and enforcing these standards and may remove, edit, or reject comments, commits, issues, or pull requests that violate this Code of Conduct.

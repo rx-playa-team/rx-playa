@@ -105,10 +105,10 @@ fun SearchField(
             contentDescription = stringResource(Res.string.search),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
-                .size(32.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .clickable(enabled = query.isNotBlank(), onClick = submit)
-                .padding(6.dp),
+                .padding(10.dp),
         )
         Spacer(Modifier.width(4.dp))
         Box(Modifier.weight(1f)) {
@@ -143,7 +143,7 @@ fun SearchField(
         if (query.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .clickable {
                         onQueryChange("")

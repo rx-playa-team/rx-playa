@@ -137,7 +137,12 @@ object DesyncProxy {
      * the same question again.
      */
     fun proxySelector(): ProxySelector = object : ProxySelector() {
-        override fun select(uri: URI): List<Proxy> = listOf(proxyOrNull() ?: Proxy.NO_PROXY)
+        override fun select(uri: URI): List<Proxy> {
+            if (!uri.scheme.equals("https", ignoreCase = true)) return listOf(Proxy.NO_PROXY)
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return listOf(Proxy.NO_PROXY)
+            if (isLocalOrPrivateHost(host)) return listOf(Proxy.NO_PROXY)
+            return listOf(proxyOrNull() ?: Proxy.NO_PROXY)
+        }
         override fun connectFailed(uri: URI, sa: java.net.SocketAddress, ioe: java.io.IOException) = Unit
     }
 
@@ -171,21 +176,32 @@ object DesyncProxy {
 
     private fun acceptLoop(listener: ServerSocket) {
         while (running.get()) {
-            if (!slots.tryAcquire()) continue
+            try {
+                slots.acquire()
+            } catch (_: InterruptedException) {
+                return
+            }
             val client = try {
                 listener.accept()
             } catch (_: Throwable) {
+                slots.release()
                 return
             }
-            Thread({
-                try {
-                    runCatching { handle(client) }
-                } finally {
-                    slots.release()
+            try {
+                Thread({
+                    try {
+                        runCatching { handle(client) }
+                    } finally {
+                        slots.release()
+                    }
+                }, "desync-conn").apply {
+                    isDaemon = true
+                    start()
                 }
-            }, "desync-conn").apply {
-                isDaemon = true
-                start()
+            } catch (t: Throwable) {
+                slots.release()
+                runCatching { client.close() }
+                if (t is Error) throw t
             }
         }
     }
@@ -251,13 +267,23 @@ object DesyncProxy {
                 val clientIn = inbound.getInputStream()
                 val serverOut = outbound.getOutputStream()
                 if (rewrite) {
-                    val head = readFirstRecord(clientIn, serverOut) ?: return
-                    sendDesynced(head, serverOut, strategy)
+                    val head = readFirstRecord(clientIn, serverOut)
+                    if (head != null) {
+                        sendDesynced(head, serverOut, strategy)
+                    }
                 }
                 val upstreamPump = Thread({
-                    runCatching { pump(clientIn, serverOut) }
+                    val ok = runCatching { pump(clientIn, serverOut) }.isSuccess
+                    if (ok) {
+                        runCatching { outbound.shutdownOutput() }
+                    } else {
+                        runCatching { outbound.close() }
+                    }
                 }, "desync-up").apply { isDaemon = true; start() }
                 runCatching { pump(outbound.getInputStream(), inbound.getOutputStream()) }
+                runCatching { inbound.shutdownOutput() }
+                runCatching { inbound.close() }
+                runCatching { outbound.close() }
                 runCatching { upstreamPump.join(2_000) }
             }
         }
@@ -271,6 +297,42 @@ object DesyncProxy {
             String(java.util.Base64.getDecoder().decode(encoded), Charsets.ISO_8859_1)
         }.getOrNull() ?: return false
         return decoded.endsWith(accessToken)
+    }
+
+    private fun isLocalOrPrivateHost(rawHost: String): Boolean {
+        val host = rawHost.trim().removeSurrounding("[", "]").trimEnd('.').lowercase()
+        if (host.isEmpty()) return false
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
+
+        val ipv4Parts = host.split('.')
+        if (ipv4Parts.size == 4) {
+            val octets = ipv4Parts.map { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }
+            if (octets.all { it != null }) {
+                val a = octets[0]!!
+                val b = octets[1]!!
+                return a == 127 ||
+                    a == 10 ||
+                    (a == 192 && b == 168) ||
+                    (a == 172 && b in 16..31) ||
+                    (a == 169 && b == 254) ||
+                    (a == 0 && b == 0 && octets[2] == 0 && octets[3] == 0)
+            }
+        }
+
+        if (host.contains(':')) {
+            val bare = host.substringBefore('%')
+            if (bare.all { it in '0'..'9' || it in 'a'..'f' || it == ':' || it == '.' }) {
+                val addr = runCatching { InetAddress.getByName(bare) }.getOrNull() ?: return false
+                val firstByte = addr.address.firstOrNull()?.toInt()?.and(0xff) ?: 0
+                val isUla = addr.address.size == 16 && (firstByte and 0xfe) == 0xfc
+                return addr.isLoopbackAddress ||
+                    addr.isSiteLocalAddress ||
+                    addr.isLinkLocalAddress ||
+                    addr.isAnyLocalAddress ||
+                    isUla
+            }
+        }
+        return false
     }
 
     private fun shouldRewrite(host: String): Boolean {
@@ -313,27 +375,34 @@ object DesyncProxy {
         while (filled < buffer.size) {
             val read = runCatching { clientIn.read(buffer, filled, buffer.size - filled) }.getOrElse { -1 }
             if (read <= 0) {
-                if (filled > 0) serverOut.write(buffer, 0, filled)
+                if (filled > 0) {
+                    serverOut.write(buffer, 0, filled)
+                    serverOut.flush()
+                }
                 return null
             }
             filled += read
             if (filled < 5) continue
             if (buffer[0] != TLS_HANDSHAKE) {
                 serverOut.write(buffer, 0, filled)
+                serverOut.flush()
                 return null
             }
             val recordLength = ((buffer[3].toInt() and 0xff) shl 8) or (buffer[4].toInt() and 0xff)
             if (recordLength <= 0 || recordLength > MAX_HELLO_BYTES - 5) {
                 serverOut.write(buffer, 0, filled)
+                serverOut.flush()
                 return null
             }
             if (filled >= recordLength + 5) return buffer.copyOf(filled)
             if (System.currentTimeMillis() - started > HELLO_TIMEOUT_MS) {
                 serverOut.write(buffer, 0, filled)
+                serverOut.flush()
                 return null
             }
         }
         serverOut.write(buffer, 0, filled)
+        serverOut.flush()
         return null
     }
 

@@ -208,6 +208,9 @@ object ListenTogether {
     /** A refusal from the server, carrying the machine-readable half. */
     class PartyException(val code: String, message: String, val statusCode: Int? = null) : Exception(message)
 
+    private class WebSocketRejectedException(val statusCode: Int) :
+        java.io.IOException("WebSocket handshake rejected: HTTP $statusCode")
+
     sealed interface SwitchPartyResult {
         data class Success(val partyCode: String) : SwitchPartyResult
         data class TargetFailedRecovered(val partyCode: String, val targetError: String) : SwitchPartyResult
@@ -232,6 +235,18 @@ object ListenTogether {
                 connectTimeout(15, TimeUnit.SECONDS)
                 pingInterval(20, TimeUnit.SECONDS)
                 retryOnConnectionFailure(true)
+                addNetworkInterceptor { chain ->
+                    val request = chain.request()
+                    val response = chain.proceed(request)
+                    if (request.header("Sec-WebSocket-Key") != null &&
+                        (response.code == 401 || response.code == 404)
+                    ) {
+                        val statusCode = response.code
+                        response.close()
+                        throw WebSocketRejectedException(statusCode)
+                    }
+                    response
+                }
             }
         }
         install(ContentNegotiation) { json(json) }
@@ -1216,12 +1231,18 @@ object ListenTogether {
         while (currentScopeActive()) {
             val code = _state.value.code ?: return
             val held = token ?: return
+            var rejectedStatus: Int? = null
             try {
                 _state.update { it.copy(connection = Connection.CONNECTING) }
                 http.webSocket(
                     urlString = "${wsBase()}/ws/parties/$code",
                     request = { header("Authorization", "Bearer $held") },
                 ) {
+                    val handshakeStatus = call.response.status.value
+                    if (handshakeStatus == 401 || handshakeStatus == 404) {
+                        rejectedStatus = handshakeStatus
+                        return@webSocket
+                    }
                     session = this
                     backoffMs = 1_000L
                     _state.update { it.copy(connection = Connection.LIVE, error = null) }
@@ -1234,9 +1255,17 @@ object ListenTogether {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                Log.w(TAG, "party socket dropped: ${redact(failure.message)}")
+                rejectedStatus = terminalWebSocketStatus(failure)
+                if (rejectedStatus == null) {
+                    Log.w(TAG, "party socket dropped: ${redact(failure.message)}")
+                }
             } finally {
                 session = null
+            }
+            if (rejectedStatus != null) {
+                Log.w(TAG, "party socket rejected with HTTP $rejectedStatus; stopping reconnect")
+                abandonDeadParty(code, held, rejectedStatus!!)
+                return
             }
             if (!currentScopeActive()) return
             _state.update { it.copy(connection = Connection.CONNECTING) }
@@ -1250,6 +1279,41 @@ object ListenTogether {
             // whole crowd at once.
             delay(backoffMs / 2 + Random.nextLong(backoffMs + 1))
             backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+        }
+    }
+
+    private fun terminalWebSocketStatus(failure: Throwable): Int? {
+        for (t in generateSequence(failure) { it.cause }) {
+            when (t) {
+                is WebSocketRejectedException -> return t.statusCode
+                is io.ktor.client.plugins.ResponseException -> {
+                    val status = t.response.status.value
+                    if (status == 401 || status == 404) return status
+                }
+                is java.net.ProtocolException -> {
+                    val msg = t.message.orEmpty()
+                    if (msg.contains("was '401")) return 401
+                    if (msg.contains("was '404")) return 404
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun abandonDeadParty(deadCode: String, deadToken: String, statusCode: Int) {
+        switchMutex.withLock {
+            if (_state.value.code != deadCode || token != deadToken) return
+            session = null
+            socketJob = null
+            clock.reset()
+            token = null
+            activePartyServerBase = null
+            prefs.edit().remove(KEY_CODE).remove(KEY_TOKEN).apply()
+            val message = when (statusCode) {
+                404 -> "This party has ended."
+                else -> "You are no longer in this party."
+            }
+            _state.value = State(error = message)
         }
     }
 

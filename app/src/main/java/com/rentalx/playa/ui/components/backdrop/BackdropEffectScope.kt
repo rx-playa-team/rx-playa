@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.roundToInt
 
 sealed interface BackdropEffectScope : Density, RuntimeShaderCache {
 
@@ -50,7 +51,15 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     fun update(scope: DrawScope, contentScale: Float = 1f): Boolean {
         val newDensity = scope.density
         val newFontScale = scope.fontScale
-        val newSize = if (contentScale != 1f) scope.size * contentScale else scope.size
+        val rawSize = if (contentScale != 1f) scope.size * contentScale else scope.size
+        val newSize = if (rawSize == Size.Unspecified) {
+            Size.Unspecified
+        } else {
+            Size(
+                rawSize.width.roundToInt().coerceAtLeast(0).toFloat(),
+                rawSize.height.roundToInt().coerceAtLeast(0).toFloat(),
+            )
+        }
         val newLayoutDirection = scope.layoutDirection
 
         val changed = newDensity != density ||

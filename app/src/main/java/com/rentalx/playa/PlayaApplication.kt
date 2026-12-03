@@ -152,6 +152,9 @@ class PlayaApplication : Application(), SingletonImageLoader.Factory, Configurat
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        CoroutineScope(Dispatchers.Default).launch {
+            com.rentalx.playa.ui.components.GlassCapabilities.probeHardware(this@PlayaApplication)
+        }
         // Started only when the listener already opted in; idle otherwise.
         // The proxy's on/off state belongs to VlessStore below, which is the
         // only surface that can configure it now.
@@ -227,6 +230,18 @@ class PlayaApplication : Application(), SingletonImageLoader.Factory, Configurat
         OkHttpClient.Builder()
             .dns(ResilientServiceDns)
             .proxySelector(DesyncProxy.proxySelector())
+            .proxyAuthenticator { _, response ->
+                // The loopback proxy demands proof that the caller is this process;
+                // answering once is enough, a second 407 means something else is wrong.
+                if (response.request.header("Proxy-Authorization") != null) {
+                    null
+                } else {
+                    val (user, secret) = DesyncProxy.authorization()
+                    response.request.newBuilder()
+                        .header("Proxy-Authorization", okhttp3.Credentials.basic(user, secret))
+                        .build()
+                }
+            }
             .addInterceptor { chain ->
                 chain.proceed(
                     chain.request().newBuilder()

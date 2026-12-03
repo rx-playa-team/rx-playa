@@ -63,11 +63,21 @@ int64_t Deck::sampleAt(int64_t unwrapped) const {
   int64_t index = unwrapped;
   const int64_t length = loopEnd - loopStart;
   if (length > 0 && unwrapped >= loopEnd) {
-    if (unwrapped < int64_t(releaseAt)) {
+    constexpr double kMaxInt64 = 9223372036854774784.0;  // largest double < 2^63
+    constexpr double kMinInt64 = -9223372036854775808.0; // -2^63
+    if (!std::isfinite(releaseAt) || releaseAt > kMaxInt64) {
+      if (!std::isfinite(releaseAt) && !(releaseAt > 0.0)) return -1;
       index = loopStart + (unwrapped - loopStart) % length;
     } else {
-      // Let go: the song carries on from the loop's end.
-      index = loopEnd + (unwrapped - int64_t(releaseAt));
+      const int64_t release = static_cast<int64_t>(std::clamp(releaseAt, kMinInt64, kMaxInt64));
+      if (unwrapped < release) {
+        index = loopStart + (unwrapped - loopStart) % length;
+      } else {
+        // Let go: the song carries on from the loop's end.
+        const double shifted = double(loopEnd) + (double(unwrapped) - double(release));
+        if (shifted < 0.0 || shifted >= double(left.size())) return -1;
+        index = loopEnd + (unwrapped - release);
+      }
     }
   }
   return (index >= 0 && index < int64_t(left.size())) ? index : -1;
@@ -91,24 +101,30 @@ double Deck::releasedPositionOf(double seconds, double sampleRate) const {
 }
 
 double Deck::knotHeard(double t) const {
-  if (knotTimes.empty()) return 0;
+  if (knotTimes.empty() || knotPositions.empty()) return 0;
+  if (knotTimes.size() < 2 || knotPositions.size() < 2) return knotPositions.front();
   if (t <= knotTimes.front()) {
     return knotPositions.front() + (t - knotTimes.front()) * knotRate(knotTimes.front());
   }
   if (t >= knotTimes.back()) return knotPositions.back();
   size_t i = std::upper_bound(knotTimes.begin(), knotTimes.end(), t) - knotTimes.begin();
-  const double f = (t - knotTimes[i - 1]) / (knotTimes[i] - knotTimes[i - 1]);
+  i = std::clamp<size_t>(i, 1, knotTimes.size() - 1);
+  const double dt = knotTimes[i] - knotTimes[i - 1];
+  if (dt <= 0.0) return knotPositions[i - 1];
+  const double f = (t - knotTimes[i - 1]) / dt;
   return knotPositions[i - 1] + (knotPositions[i] - knotPositions[i - 1]) * f;
 }
 
 double Deck::knotRate(double t) const {
-  if (knotTimes.size() < 2) return 1;
+  if (knotTimes.size() < 2 || knotPositions.size() < 2) return 1;
   size_t i = std::upper_bound(knotTimes.begin(), knotTimes.end(), t) - knotTimes.begin();
   i = std::clamp<size_t>(i, 1, knotTimes.size() - 1);
-  return (knotPositions[i] - knotPositions[i - 1]) / (knotTimes[i] - knotTimes[i - 1]);
+  const double dt = knotTimes[i] - knotTimes[i - 1];
+  if (dt <= 0.0) return 1.0;
+  return (knotPositions[i] - knotPositions[i - 1]) / dt;
 }
 
-Renderer::Renderer(int sampleRate) : sampleRate_(sampleRate) {}
+Renderer::Renderer(int sampleRate) : sampleRate_(sampleRate > 0 ? sampleRate : 44100) {}
 
 void Renderer::prepare() {
   for (Deck& deck : decks_) {

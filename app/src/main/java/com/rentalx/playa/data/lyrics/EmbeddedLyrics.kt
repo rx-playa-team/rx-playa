@@ -7,7 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 
 /**
  * The lyrics already sitting inside a downloaded file.
@@ -78,9 +81,52 @@ object EmbeddedLyrics {
         }
 
     /** The raw LRC text for the file, preferring this app's word-timed field. */
-    private fun read(context: Context, uri: Uri): String? =
-        sidecar(uri.path.takeIf { uri.scheme == "file" })
-            ?: open(context, uri)?.use { fromBytes(it.readAtMost(MAX_TAG_BYTES)) }
+    private fun read(context: Context, uri: Uri): String? {
+        sidecar(uri.path.takeIf { uri.scheme == "file" })?.let { return it }
+        val seekableResult = readSeekableUri(context, uri)
+        if (seekableResult.handled) return seekableResult.lyrics
+        return open(context, uri)?.use { fromBytes(it.readAtMost(MAX_TAG_BYTES)) }
+    }
+
+    private class SeekableRead(val handled: Boolean, val lyrics: String?)
+
+    private fun readSeekableUri(context: Context, uri: Uri): SeekableRead = runCatching {
+        if (uri.scheme == "file") {
+            val file = uri.path?.let(::File)?.takeIf(File::isFile) ?: return SeekableRead(true, null)
+            FileInputStream(file).use { fis ->
+                SeekableRead(true, readSeekable(fis.channel))
+            }
+        } else {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { fis ->
+                    val channel = fis.channel
+                    val size = channel.size()
+                    if (size <= 0L) return@use SeekableRead(false, null)
+                    SeekableRead(true, readSeekable(channel, size))
+                }
+            } ?: SeekableRead(false, null)
+        }
+    }.getOrElse { SeekableRead(false, null) }
+
+    internal fun readSeekable(channel: FileChannel, knownSize: Long? = null): String? {
+        val fileSize = knownSize ?: channel.size()
+        if (fileSize <= 0L) return null
+        val headLen = minOf(fileSize, MAX_TAG_BYTES.toLong()).toInt()
+        val head = readChannelExact(channel, 0L, headLen)
+        fromBytes(head)?.let { return it }
+        if (fileSize <= MAX_TAG_BYTES) return null
+
+        val found = when {
+            head.startsWith(MATROSKA_MAGIC) -> {
+                val tailLen = minOf(fileSize, MAX_TAG_BYTES.toLong()).toInt()
+                val tail = readChannelExact(channel, fileSize - tailLen, tailLen)
+                matroska(tail)
+            }
+            head.isMp4() -> mp4FromChannel(channel, fileSize)
+            else -> null
+        }
+        return found?.takeIf { it.isNotBlank() }
+    }
 
     /**
      * The `lyrics.lrc` written next to the offline package playlist at [path].
@@ -119,6 +165,7 @@ object EmbeddedLyrics {
         val found = when {
             head.startsWith(FLAC_MAGIC) -> flac(head)
             head.startsWith(MATROSKA_MAGIC) -> matroska(head)
+            head.startsWith(ID3_MAGIC) -> id3v2(head)
             head.isMp4() -> mp4(head)
             else -> null
         }
@@ -332,6 +379,215 @@ object EmbeddedLyrics {
         return Vint(value, width)
     }
 
+    // ---- ID3v2 (MP3) --------------------------------------------------------
+
+    /**
+     * `TXXX` (`PLAYA_LYRICS`) or `USLT` out of an ID3v2.3 / ID3v2.4 tag.
+     *
+     * Supports ISO-8859-1, UTF-16 (with BOM), UTF-16BE, and UTF-8, and also
+     * tolerates missing null terminators written by older builds.
+     */
+    private fun id3v2(bytes: ByteArray): String? {
+        if (bytes.size < 10 || !bytes.startsWith(ID3_MAGIC)) return null
+        val major = bytes[3].toInt() and 0xFF
+        if (major !in 3..4) return null
+        if ((6..9).any { bytes[it].toInt() and 0x80 != 0 }) return null
+        val tagSize = readSyncsafe32(bytes, 6)
+        val tagEnd = minOf(10L + tagSize.toLong(), bytes.size.toLong()).toInt()
+        val flags = bytes[5].toInt() and 0xFF
+        var pos = 10
+        if (flags and 0x40 != 0) {
+            if (pos + 4 > tagEnd) return null
+            val extSize = if (major == 4 && isSyncsafe(bytes, pos)) {
+                readSyncsafe32(bytes, pos).toLong()
+            } else {
+                4L + readU32(bytes, pos)
+            }
+            if (extSize < 4 || pos + extSize > tagEnd) return null
+            pos += extSize.toInt()
+        }
+
+        var plain: String? = null
+        while (pos + 10 <= tagEnd) {
+            if (bytes[pos] == 0.toByte()) break
+            val id = String(bytes, pos, 4, Charsets.ISO_8859_1)
+            val size = if (major == 4 && isSyncsafe(bytes, pos + 4)) {
+                readSyncsafe32(bytes, pos + 4).toLong()
+            } else {
+                readU32(bytes, pos + 4)
+            }
+            if (size <= 0L) break
+            val frameStart = pos + 10
+            val frameEndLong = frameStart + size
+            if (frameEndLong > tagEnd) break
+            val frameEnd = frameEndLong.toInt()
+            val formatFlags = bytes[pos + 9].toInt() and 0xFF
+            val compressedOrEncrypted = if (major == 4) {
+                (formatFlags and 0x0C) != 0
+            } else {
+                (formatFlags and 0xC0) != 0
+            }
+            if (!compressedOrEncrypted) {
+                val payloadStart = if (major == 4 && (formatFlags and 0x01) != 0) frameStart + 4 else frameStart
+                if (payloadStart < frameEnd) {
+                    when (id) {
+                        "TXXX" -> {
+                            id3Txxx(bytes, payloadStart, frameEnd)?.let { (desc, value) ->
+                                if (desc.equals(WORD_LYRICS_FIELD, ignoreCase = true) && value.isNotBlank()) {
+                                    return value
+                                }
+                            }
+                        }
+                        "USLT" -> {
+                            val value = id3Uslt(bytes, payloadStart, frameEnd)
+                            if (plain == null && !value.isNullOrBlank()) plain = value
+                        }
+                    }
+                }
+            }
+            pos = frameEnd
+        }
+        return plain
+    }
+
+    private fun id3Txxx(bytes: ByteArray, start: Int, end: Int): Pair<String, String>? {
+        if (start >= end) return null
+        val enc = bytes[start].toInt() and 0xFF
+        if (enc !in 0..3) return null
+        val body = start + 1
+        val term = findId3Terminator(bytes, body, end, enc)
+        if (term != null) {
+            val sepLen = if (enc == 1 || enc == 2) 2 else 1
+            val desc = decodeId3Text(bytes, body, term, enc)
+            val value = decodeId3Text(bytes, term + sepLen, end, enc)
+            return desc to value
+        }
+        // Older tags omitted the 00 00 terminator between description and value.
+        if (enc == 1) {
+            var i = body + 2
+            while (i + 1 < end) {
+                if (isUtf16Bom(bytes, i)) {
+                    val desc = decodeId3Text(bytes, body, i, enc)
+                    if (desc.equals(WORD_LYRICS_FIELD, ignoreCase = true)) {
+                        return desc to decodeId3Text(bytes, i, end, enc)
+                    }
+                }
+                i += 2
+            }
+        }
+        return null
+    }
+
+    private fun id3Uslt(bytes: ByteArray, start: Int, end: Int): String? {
+        if (start + 4 > end) return null
+        val enc = bytes[start].toInt() and 0xFF
+        if (enc !in 0..3) return null
+        val body = start + 4
+        val term = findId3Terminator(bytes, body, end, enc)
+        val lyricsStart = if (term != null) {
+            val sepLen = if (enc == 1 || enc == 2) 2 else 1
+            term + sepLen
+        } else if (enc == 1 && body + 4 <= end && isUtf16Bom(bytes, body) && isUtf16Bom(bytes, body + 2)) {
+            // Older Id3v2Tagger wrote utf16("") + utf16(lyrics) with no 00 00 separator.
+            body + 2
+        } else {
+            body
+        }
+        return decodeId3Text(bytes, lyricsStart, end, enc)
+    }
+
+    private fun findId3Terminator(bytes: ByteArray, from: Int, end: Int, enc: Int): Int? {
+        if (enc == 1 || enc == 2) {
+            var i = from
+            while (i + 1 < end) {
+                if (bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte()) return i
+                i += 2
+            }
+            return null
+        }
+        for (i in from until end) {
+            if (bytes[i] == 0.toByte()) return i
+        }
+        return null
+    }
+
+    private fun decodeId3Text(bytes: ByteArray, start: Int, end: Int, enc: Int): String {
+        if (start >= end) return ""
+        val decoded = when (enc) {
+            0 -> String(bytes, start, end - start, Charsets.ISO_8859_1)
+            1 -> {
+                if (end - start < 2) return ""
+                when {
+                    bytes[start] == 0xFF.toByte() && bytes[start + 1] == 0xFE.toByte() ->
+                        String(bytes, start + 2, end - start - 2, Charsets.UTF_16LE)
+                    bytes[start] == 0xFE.toByte() && bytes[start + 1] == 0xFF.toByte() ->
+                        String(bytes, start + 2, end - start - 2, Charsets.UTF_16BE)
+                    else -> String(bytes, start, end - start, Charsets.UTF_16)
+                }
+            }
+            2 -> String(bytes, start, end - start, Charsets.UTF_16BE)
+            3 -> String(bytes, start, end - start, Charsets.UTF_8)
+            else -> return ""
+        }
+        return decoded.trimEnd('\u0000')
+    }
+
+    private fun isUtf16Bom(bytes: ByteArray, off: Int): Boolean =
+        off + 1 < bytes.size && (
+            (bytes[off] == 0xFF.toByte() && bytes[off + 1] == 0xFE.toByte()) ||
+                (bytes[off] == 0xFE.toByte() && bytes[off + 1] == 0xFF.toByte())
+            )
+
+    private fun isSyncsafe(bytes: ByteArray, off: Int): Boolean =
+        (off until off + 4).none { bytes[it].toInt() and 0x80 != 0 }
+
+    private fun readSyncsafe32(bytes: ByteArray, off: Int): Int =
+        ((bytes[off].toInt() and 0x7F) shl 21) or
+            ((bytes[off + 1].toInt() and 0x7F) shl 14) or
+            ((bytes[off + 2].toInt() and 0x7F) shl 7) or
+            (bytes[off + 3].toInt() and 0x7F)
+
+    // ---- Seekable > 8 MiB helpers -------------------------------------------
+
+    private fun mp4FromChannel(channel: FileChannel, fileSize: Long): String? {
+        var pos = 0L
+        while (pos + 8 <= fileSize) {
+            val headBytes = readChannelExact(channel, pos, minOf(16L, fileSize - pos).toInt())
+            if (headBytes.size < 8) return null
+            val declared = readU32(headBytes, 0)
+            var headerLen = 8
+            var size = declared
+            if (declared == 1L) {
+                if (headBytes.size < 16) return null
+                size = readU64(headBytes, 8)
+                headerLen = 16
+            } else if (declared == 0L) {
+                size = fileSize - pos
+            }
+            if (size < headerLen || pos + size > fileSize) return null
+            val type = String(headBytes, 4, 4, Charsets.ISO_8859_1)
+            if (type == "moov") {
+                if (size > MAX_TAG_BYTES) return null
+                val moov = readChannelExact(channel, pos, size.toInt())
+                return ilstText(moov, headerLen, moov.size, freeform = true)
+                    ?: ilstText(moov, headerLen, moov.size, freeform = false)
+            }
+            pos += size
+        }
+        return null
+    }
+
+    private fun readChannelExact(channel: FileChannel, pos: Long, length: Int): ByteArray {
+        channel.position(pos)
+        val out = ByteArray(length)
+        val buffer = ByteBuffer.wrap(out)
+        while (buffer.hasRemaining()) {
+            if (channel.read(buffer) <= 0) break
+        }
+        val read = buffer.position()
+        return if (read == length) out else out.copyOf(read)
+    }
+
     // ---- Bytes --------------------------------------------------------------
 
     /** Reads up to [max] bytes, which is all of a normal file and a prefix of a huge one. */
@@ -385,6 +641,7 @@ object EmbeddedLyrics {
     }
 
     private const val FLAC_VORBIS_COMMENT = 4
+    private val ID3_MAGIC = "ID3".toByteArray(Charsets.US_ASCII)
     private val FLAC_MAGIC = "fLaC".toByteArray(Charsets.US_ASCII)
     private val MATROSKA_MAGIC = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())
     private val DATA_ATOM = "data".toByteArray(Charsets.ISO_8859_1)

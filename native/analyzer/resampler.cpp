@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace playa::smart {
 namespace {
@@ -69,8 +70,12 @@ constexpr long kMaxPhases = 1024;
 
 // Both rates as whole numbers, or false when either isn't one.
 bool WholeRate(double rate, long* whole) {
+  if (!std::isfinite(rate)) return false;
   const double rounded = std::round(rate);
-  if (rounded < 1.0 || std::abs(rate - rounded) > 1e-9) return false;
+  if (rounded < 1.0 || rounded >= static_cast<double>(std::numeric_limits<long>::max()) ||
+      std::abs(rate - rounded) > 1e-9) {
+    return false;
+  }
   *whole = static_cast<long>(rounded);
   return true;
 }
@@ -104,7 +109,9 @@ bool ResamplePolyphase(
   long output_rate,
   std::vector<float>* out
 ) {
+  if (input_rate <= 0 || output_rate <= 0) return false;
   const long divisor = Gcd(input_rate, output_rate);
+  if (divisor <= 0) return false;
   const long up = output_rate / divisor;
   const long down = input_rate / divisor;
   if (up > kMaxPhases) return false;
@@ -186,7 +193,10 @@ std::vector<float> Resample(
   double input_rate,
   double output_rate
 ) {
-  if (input.empty() || input_rate <= 0.0 || output_rate <= 0.0) return {};
+  if (input.empty() || !std::isfinite(input_rate) || !std::isfinite(output_rate) ||
+      input_rate <= 0.0 || output_rate <= 0.0) {
+    return {};
+  }
   if (std::abs(input_rate - output_rate) < 1e-6) return input;
 
   long whole_input = 0;

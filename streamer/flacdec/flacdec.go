@@ -60,12 +60,14 @@ func Open(path string) (*Decoder, error) {
 		}
 		return nil, errors.New("flacdec: open failed")
 	}
-	dec := &Decoder{d: d}
-	// The metadata callback fires on the first process_single, so pull one
-	// frame here to populate the header fields before reporting Info.
-	if _, _, _, err := dec.Next(); err != nil && !errors.Is(err, io.EOF) {
-		dec.Close()
-		return nil, err
+	dec := &Decoder{
+		d: d,
+		info: Info{
+			SampleRate:    int(C.flacdec_rate(d)),
+			Channels:      int(C.flacdec_channels(d)),
+			BitsPerSample: int(C.flacdec_bits(d)),
+			TotalSamples:  uint64(C.flacdec_total(d)),
+		},
 	}
 	runtime.SetFinalizer(dec, (*Decoder).Close)
 	return dec, nil

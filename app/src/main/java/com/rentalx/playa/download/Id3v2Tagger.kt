@@ -94,7 +94,11 @@ internal object Id3v2Tagger {
      * which no standard frame carries and which other players simply ignore.
      */
     private fun userTextFrame(out: ByteArrayOutputStream, description: String, value: String) {
-        frame(out, "TXXX", byteArrayOf(ENCODING_UTF16) + utf16(description) + utf16(value))
+        frame(
+            out,
+            "TXXX",
+            byteArrayOf(ENCODING_UTF16) + utf16(description) + byteArrayOf(0, 0) + utf16(value),
+        )
     }
 
     private fun unsynchronisedLyrics(out: ByteArrayOutputStream, lyrics: String) {
@@ -102,7 +106,11 @@ internal object Id3v2Tagger {
         frame(
             out,
             "USLT",
-            byteArrayOf(ENCODING_UTF16) + "und".toByteArray(Charsets.US_ASCII) + utf16("") + utf16(lyrics),
+            byteArrayOf(ENCODING_UTF16) +
+                "und".toByteArray(Charsets.US_ASCII) +
+                utf16("") +
+                byteArrayOf(0, 0) +
+                utf16(lyrics),
         )
     }
 

@@ -130,11 +130,11 @@ enum class ThemeMode(val label: String) {
 }
 
 /**
- * How the app's SF Pro Display is set. [DEFAULT] draws each weight one cut
- * lighter and spaces it to Apple Music's own screens; [LEGACY] is the cut the
- * app shipped with before that, every weight its own and spaced tight.
+ * How the app's typography is set. [DEFAULT] uses SF Pro Display with refined
+ * weights, [SYSTEM] uses the device's system UI font, and [LEGACY] keeps the
+ * original tight bold cut.
  */
-enum class AppFont { DEFAULT, LEGACY }
+enum class AppFont { DEFAULT, SYSTEM, LEGACY }
 
 /**
  * Which of the equaliser's two tabs is driving the sound.
@@ -519,7 +519,7 @@ object AppSettings {
      * request per result list, which is worth having on a server reached over a
      * slow link.
      */
-    val flashMusicCrossMatch = MutableStateFlow(true)
+    val flashMusicCrossMatch = MutableStateFlow(false)
 
     /** Show the output / Listen Together pill under the player's transport. */
     val showListenTogetherButton = MutableStateFlow(false)
@@ -560,6 +560,12 @@ object AppSettings {
     /** Once a song has been suggested or played this session, AutoPlay won't offer it again. */
     val dontRepeatSuggestions = MutableStateFlow(false)
 
+    /** How many recent RX Wave tracks are kept out of subsequent wave picks/refills. */
+    val waveDedupCount = MutableStateFlow(DEFAULT_WAVE_DEDUP_COUNT)
+
+    /** Remaining upcoming queue tracks at or below which RX Wave proactively fetches the next batch. */
+    val waveRefillThreshold = MutableStateFlow(DEFAULT_WAVE_REFILL_THRESHOLD)
+
     /** Analyzes audio waveform/envelope to align matching playback moment between versions. */
     val smartVersionAlignment = MutableStateFlow(true)
 
@@ -573,8 +579,11 @@ object AppSettings {
      * VPN: the destination is unchanged and a blocked service stays blocked.
      */
     val dpiBypass = MutableStateFlow(false)
-    /** Frosted refraction on the floating chrome, where the device supports it. */
-    val liquidGlassEnabled = MutableStateFlow(false)
+    /** Smart 3-tier frosted refraction on floating chrome; enabled by default with per-device scaling. */
+    val liquidGlassEnabled = MutableStateFlow(true)
+
+    /** Quality tier override for Liquid Glass (auto/full/lite/off). */
+    val glassQualityMode = MutableStateFlow(com.rentalx.playa.ui.components.GlassQualityMode.AUTO)
 
     /** Accent role for the ordinary themes; Nothing mode ignores it. */
     val accentKey = MutableStateFlow("default")
@@ -1184,7 +1193,7 @@ object AppSettings {
         shuffleEnabled.value = prefs.getBoolean(KEY_SHUFFLE_ENABLED, false)
         repeatMode.value = prefs.getInt(KEY_REPEAT_MODE, Player.REPEAT_MODE_OFF)
         showNerdStats.value = prefs.getBoolean(KEY_NERD_STATS, false)
-        flashMusicCrossMatch.value = prefs.getBoolean(KEY_FLASH_CROSS_MATCH, true)
+        flashMusicCrossMatch.value = false
         showListenTogetherButton.value = prefs.getBoolean(KEY_LISTEN_TOGETHER_BUTTON, false)
         reduceAnimation.value = prefs.getBoolean(KEY_REDUCE_ANIMATION, false)
         onboardingComplete.value = prefs.getBoolean(KEY_ONBOARDING_COMPLETE, false)
@@ -1199,6 +1208,12 @@ object AppSettings {
         showQueueHistory.value = prefs.getBoolean(KEY_SHOW_QUEUE_HISTORY, false)
         swipeToPlayNext.value = prefs.getBoolean(KEY_SWIPE_TO_PLAY_NEXT, false)
         dontRepeatSuggestions.value = prefs.getBoolean(KEY_DONT_REPEAT_SUGGESTIONS, false)
+        waveDedupCount.value = normalizeWaveDedupCount(
+            prefs.getInt(KEY_WAVE_DEDUP_COUNT, DEFAULT_WAVE_DEDUP_COUNT),
+        )
+        waveRefillThreshold.value = normalizeWaveRefillThreshold(
+            prefs.getInt(KEY_WAVE_REFILL_THRESHOLD, DEFAULT_WAVE_REFILL_THRESHOLD),
+        )
         smartVersionAlignment.value = prefs.getBoolean(KEY_SMART_VERSION_ALIGNMENT, true)
         reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, lowRamDevice)
         dpiBypass.value = prefs.getBoolean(KEY_DPI_BYPASS, false)
@@ -1209,20 +1224,19 @@ object AppSettings {
         customAccent.value = prefs.getLong(KEY_CUSTOM_ACCENT, 0L).takeIf { it != 0L }
         accentFollowsIcon.value = prefs.getBoolean(KEY_ACCENT_FROM_ICON, true)
         iconAccent.value = prefs.getLong(KEY_ICON_ACCENT, 0L).takeIf { it != 0L }
-        // Off unless the listener asks for it. The glass is the most expensive
-        // thing the interface draws — a full extra draw pass per frame while a
-        // page is moving — and the release that shipped it on by default was the
-        // one people called laggy. This run turns it off once for everybody who
-        // never chose, including whoever got it on from the previous default;
-        // after that the switch is theirs.
-        if (!prefs.getBoolean(KEY_LIQUID_GLASS_SETTLED, false)) {
+        glassQualityMode.value = com.rentalx.playa.ui.components.GlassQualityMode.of(
+            prefs.getString(KEY_GLASS_QUALITY_MODE, null),
+        )
+        // Enable smart tiered Liquid Glass by default once so flagship, mid-range
+        // and budget hardware all run the appropriate fast tier automatically.
+        if (!prefs.getBoolean(KEY_LIQUID_GLASS_SMART_V1, false)) {
             prefs.edit()
-                .putBoolean(KEY_LIQUID_GLASS_SETTLED, true)
-                .putBoolean(KEY_LIQUID_GLASS_ENABLED, false)
+                .putBoolean(KEY_LIQUID_GLASS_SMART_V1, true)
+                .putBoolean(KEY_LIQUID_GLASS_ENABLED, true)
                 .apply()
-            liquidGlassEnabled.value = false
+            liquidGlassEnabled.value = true
         } else {
-            liquidGlassEnabled.value = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, false)
+            liquidGlassEnabled.value = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true)
         }
         zapretPath.value = prefs.getString(KEY_ZAPRET_PATH, "").orEmpty()
         zapretStrategy.value = prefs.getString(KEY_ZAPRET_STRATEGY, "fake_split").orEmpty()
@@ -1608,9 +1622,9 @@ object AppSettings {
         prefs.edit().putFloat(KEY_SPEED, value).apply()
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun setFlashMusicCrossMatch(value: Boolean) {
-        flashMusicCrossMatch.value = value
-        prefs.edit().putBoolean(KEY_FLASH_CROSS_MATCH, value).apply()
+        // Locked while FlashMusic is temporarily disabled.
     }
 
     fun setPitchCorrection(value: Boolean) {
@@ -1686,6 +1700,24 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_DONT_REPEAT_SUGGESTIONS, value).apply()
     }
 
+    fun setWaveDedupCount(count: Int) {
+        val normalized = normalizeWaveDedupCount(count)
+        waveDedupCount.value = normalized
+        prefs.edit().putInt(KEY_WAVE_DEDUP_COUNT, normalized).apply()
+    }
+
+    fun setWaveRefillThreshold(count: Int) {
+        val normalized = normalizeWaveRefillThreshold(count)
+        waveRefillThreshold.value = normalized
+        prefs.edit().putInt(KEY_WAVE_REFILL_THRESHOLD, normalized).apply()
+    }
+
+    private fun normalizeWaveDedupCount(raw: Int): Int =
+        WAVE_DEDUP_OPTIONS.minByOrNull { kotlin.math.abs(it - raw) } ?: DEFAULT_WAVE_DEDUP_COUNT
+
+    private fun normalizeWaveRefillThreshold(raw: Int): Int =
+        WAVE_REFILL_OPTIONS.minByOrNull { kotlin.math.abs(it - raw) } ?: DEFAULT_WAVE_REFILL_THRESHOLD
+
     fun setSmartVersionAlignment(value: Boolean) {
         smartVersionAlignment.value = value
         prefs.edit().putBoolean(KEY_SMART_VERSION_ALIGNMENT, value).apply()
@@ -1694,6 +1726,11 @@ object AppSettings {
     fun setLiquidGlassEnabled(value: Boolean) {
         liquidGlassEnabled.value = value
         prefs.edit().putBoolean(KEY_LIQUID_GLASS_ENABLED, value).apply()
+    }
+
+    fun setGlassQualityMode(mode: com.rentalx.playa.ui.components.GlassQualityMode) {
+        glassQualityMode.value = mode
+        prefs.edit().putString(KEY_GLASS_QUALITY_MODE, mode.key).apply()
     }
 
     fun setAccentKey(value: String) {
@@ -2670,6 +2707,14 @@ object AppSettings {
     private const val KEY_SHOW_QUEUE_HISTORY = "show_queue_history"
     private const val KEY_SWIPE_TO_PLAY_NEXT = "swipe_to_play_next"
     private const val KEY_DONT_REPEAT_SUGGESTIONS = "dont_repeat_suggestions"
+    private const val KEY_WAVE_DEDUP_COUNT = "wave_dedup_count"
+    private const val KEY_WAVE_REFILL_THRESHOLD = "wave_refill_threshold"
+
+    const val DEFAULT_WAVE_DEDUP_COUNT = 75
+    val WAVE_DEDUP_OPTIONS = listOf(25, 50, 75, 100, 150)
+
+    const val DEFAULT_WAVE_REFILL_THRESHOLD = 5
+    val WAVE_REFILL_OPTIONS = listOf(3, 5, 8, 12)
     private const val KEY_SMART_VERSION_ALIGNMENT = "smart_version_alignment"
     private const val KEY_REDUCE_BLUR = "reduce_dynamic_blur"
     private const val KEY_DPI_BYPASS = "dpi_bypass"
@@ -2683,6 +2728,8 @@ object AppSettings {
     private const val KEY_MATERIAL_YOU = "material_you"
     private const val KEY_CUSTOM_ACCENT = "custom_accent"
     private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
+    private const val KEY_GLASS_QUALITY_MODE = "glass_quality_mode"
+    private const val KEY_LIQUID_GLASS_SMART_V1 = "liquid_glass_smart_v1"
 
     /** Set once, when the glass stopped being the default. */
     private const val KEY_LIQUID_GLASS_SETTLED = "liquid_glass_settled_off"

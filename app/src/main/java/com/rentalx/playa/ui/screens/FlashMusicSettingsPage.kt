@@ -141,27 +141,30 @@ internal fun FlashMusicSettingsPage(
                 },
                 onClick = { if (!checking) check() },
             )
+            RowDivider()
             SettingsRow(
                 icon = SfIcons.Dns,
                 title = stringResource(R.string.flashmusic_address),
                 subtitle = live.baseUrl.ifBlank { stringResource(R.string.source_setup_required) },
-                onClick = onEditAddress,
+                enabled = false,
             )
-            // Same switch as on the row behind this page, written through the
-            // registry so both move together.
             SettingsSubRow(
                 title = stringResource(R.string.enabled),
-                checked = live.enabled,
-                onCheckedChange = { SourceRegistry.setEnabled(live.id, it) },
+                checked = false,
+                onCheckedChange = {},
+                enabled = false,
+                divided = false,
             )
         }
 
         SettingsGroup(header = stringResource(R.string.source_matching)) {
             SettingsSubRow(
                 title = stringResource(R.string.flashmusic_cross_match),
-                subtitle = stringResource(R.string.flashmusic_cross_match_subtitle),
+                subtitle = stringResource(R.string.flashmusic_temporarily_disabled),
                 checked = crossMatch,
-                onCheckedChange = AppSettings::setFlashMusicCrossMatch,
+                onCheckedChange = {},
+                enabled = false,
+                divided = false,
             )
         }
 

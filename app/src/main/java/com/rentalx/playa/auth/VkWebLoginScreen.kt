@@ -3,6 +3,7 @@ package com.rentalx.playa.auth
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -61,6 +62,10 @@ fun VkWebLoginScreen(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 WebView(context).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
                     page = this
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
@@ -74,6 +79,7 @@ fun VkWebLoginScreen(
                         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
                             "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
                     CookieManager.getInstance().setAcceptCookie(true)
+                    var completed = false
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             loading = true
@@ -129,15 +135,17 @@ fun VkWebLoginScreen(
                         }
 
                         private fun handOver(uri: Uri): Boolean {
-                            val redirect = VkWebAuth.parseRedirect(uri) ?: return false
-                            val settled = if (redirect.error != null) uri else uri
-                            onRedirect(settled)
+                            if (completed) return true
+                            VkWebAuth.parseRedirect(uri) ?: return false
+                            completed = true
+                            onRedirect(uri)
                             return true
                         }
                     }
                     loadUrl(VkWebAuth.authorizationUrl())
                 }
             },
+            onRelease = { it.destroy() },
         )
         if (loading) {
             CircularProgressIndicator(

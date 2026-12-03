@@ -29,7 +29,7 @@ type Config struct {
 	// cores: 10 buys a fraction of a percent over 5 at this bitrate for
 	// roughly three times the CPU.
 	Complexity int
-	// FrameMs must be one of 2, 5, 10, 20, 40, 60. 20 is the default Opus
+	// FrameMs must be one of 5, 10, 20, 40, 60. 20 is the default Opus
 	// packet length and what every decoder handles well.
 	FrameMs int
 	// ResampleQuality selects the soxr filter recipe.
@@ -56,7 +56,7 @@ var Default = Config{Bitrate: 256000, Complexity: 4, FrameMs: 20, ResampleQualit
 
 func (c Config) frameSize() (int, error) {
 	switch c.FrameMs {
-	case 2, 5, 10, 20, 40, 60:
+	case 5, 10, 20, 40, 60:
 	default:
 		return 0, fmt.Errorf("transcode: frame length %d ms is not an Opus duration", c.FrameMs)
 	}
@@ -150,8 +150,9 @@ func Stream(ctx context.Context, path string, startSample uint64, cfg Config, w 
 		defer rs.Close()
 	}
 
+	preSkip := uint64(enc.Lookahead())
 	ow := ogg.NewWriter(w, 0x5258504c) // "RXPL"
-	if err := ow.WritePacket(ogg.OpusHead(ch, uint16(enc.Lookahead()), uint32(math.Round(inRate)), 0)); err != nil {
+	if err := ow.WritePacket(ogg.OpusHead(ch, uint16(preSkip), uint32(math.Round(inRate)), 0)); err != nil {
 		return err
 	}
 	ow.SetGranule(0)
@@ -183,27 +184,35 @@ func Stream(ctx context.Context, path string, startSample uint64, cfg Config, w 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		flat, _, bs, err := src.Next()
+		flat, frameCh, bs, err := src.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			return fmt.Errorf("transcode: decode: %w", err)
 		}
+		if frameCh != ch {
+			return fmt.Errorf("transcode: mid-stream channel change %d -> %d", ch, frameCh)
+		}
 		if err := st.feed(flat, bs); err != nil {
 			return err
 		}
 	}
 
-	// Drain the resampler's delay, then close with whatever the last, short
-	// frame is padded to. The granule position carries the real length, so the
-	// padding is trimmed by any player that reads it.
+	// Drain the resampler's delay, append encoder lookahead zeros so the final
+	// samples clear libopus, and stamp the true unpadded sample count plus
+	// pre-skip onto the final audio page as EOS.
 	if rs != nil {
 		tail, err := rs.Flush()
 		if err != nil {
 			return err
 		}
+		st.inputSamples += uint64(len(tail) / ch)
 		st.pcm = append(st.pcm, tail...)
+	}
+	trueEndGranule := st.inputSamples + preSkip
+	if preSkip > 0 && st.inputSamples > 0 {
+		st.pcm = append(st.pcm, make([]float32, int(preSkip)*ch)...)
 	}
 	if err := st.drain(); err != nil {
 		return err
@@ -215,21 +224,27 @@ func Stream(ctx context.Context, path string, startSample uint64, cfg Config, w 
 			return err
 		}
 	}
-	ow.SetGranule(st.samples)
+	if st.hasPending {
+		ow.SetGranule(trueEndGranule)
+	} else {
+		ow.SetGranule(0)
+	}
 	return ow.FlushEOS()
 }
 
 type state struct {
-	ch        int
-	scale     float32
-	frameSize int
-	enc       *opusenc.Encoder
-	ow        *ogg.Writer
-	rs        *resample.Stream
-	pcm       []float32
-	in        []float32
-	packet    []byte
-	samples   uint64 // 48 kHz frames actually encoded, padding excluded
+	ch           int
+	scale        float32
+	frameSize    int
+	enc          *opusenc.Encoder
+	ow           *ogg.Writer
+	rs           *resample.Stream
+	pcm          []float32
+	in           []float32
+	packet       []byte
+	samples      uint64 // 48 kHz frames encoded so far
+	inputSamples uint64 // true unpadded 48 kHz samples from the source
+	hasPending   bool   // an encoded audio packet awaits Flush or FlushEOS
 }
 
 // feed takes one decoded FLAC frame — planar, channels consecutive blocks of
@@ -240,6 +255,9 @@ func (s *state) feed(flat []int32, blocksize int) error {
 		return nil
 	}
 	need := blocksize * s.ch
+	if len(flat) < need {
+		return fmt.Errorf("transcode: short frame (%d < %d)", len(flat), need)
+	}
 	if cap(s.in) < need {
 		s.in = make([]float32, need)
 	}
@@ -260,8 +278,10 @@ func (s *state) feed(flat []int32, blocksize int) error {
 		if err != nil {
 			return err
 		}
+		s.inputSamples += uint64(len(out) / s.ch)
 		s.pcm = append(s.pcm, out...)
 	} else {
+		s.inputSamples += uint64(blocksize)
 		s.pcm = append(s.pcm, in...)
 	}
 	return s.drain()
@@ -286,6 +306,12 @@ func (s *state) drain() error {
 }
 
 func (s *state) encodeFrame(frame []float32) error {
+	if s.hasPending {
+		if err := s.ow.Flush(); err != nil {
+			return err
+		}
+		s.hasPending = false
+	}
 	n, err := s.enc.EncodeFloat32(frame, s.packet)
 	if err != nil {
 		return fmt.Errorf("transcode: encode: %w", err)
@@ -295,5 +321,6 @@ func (s *state) encodeFrame(frame []float32) error {
 	}
 	s.samples += uint64(s.frameSize)
 	s.ow.SetGranule(s.samples)
-	return s.ow.Flush()
+	s.hasPending = true
+	return nil
 }

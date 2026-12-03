@@ -598,11 +598,11 @@ class SourcesTest {
     }
 
     @Test
-    fun `FlashMusic is seeded in JioSaavn's place, switched on, with its own address`() {
+    fun `FlashMusic is seeded in JioSaavn's place, locked off until rollout`() {
         val sources = SourceRegistry.sourcesForInit(emptyList())
 
         val flash = sources.single { it.kind == SourceKind.FLASHMUSIC }
-        assertTrue("the bundled server is on from the first launch", flash.enabled)
+        assertFalse("FlashMusic stays locked off in this build", flash.enabled)
         assertEquals(SourceRegistry.DEFAULT_FLASHMUSIC_URL, flash.baseUrl)
         assertTrue("JioSaavn is what FlashMusic replaced", sources.none { it.kind == SourceKind.JIOSAAVN })
         assertTrue(sources.single { it.kind == SourceKind.YOUTUBE }.enabled)
@@ -619,17 +619,17 @@ class SourcesTest {
     }
 
     @Test
-    fun `a server address the listener set is never overwritten`() {
+    fun `a server address the listener set is kept while FlashMusic stays locked off`() {
         val mine = SourceConfig(
             kind = SourceKind.FLASHMUSIC,
             baseUrl = "http://192.168.1.5:9000",
-            enabled = false,
+            enabled = true,
         )
 
         val out = SourceRegistry.sourcesForInit(listOf(mine)).single { it.kind == SourceKind.FLASHMUSIC }
 
         assertEquals("http://192.168.1.5:9000", out.baseUrl)
-        assertFalse("a server switched off stays off", out.enabled)
+        assertFalse("previously enabled FlashMusic is forced off while locked", out.enabled)
     }
 
     @Test

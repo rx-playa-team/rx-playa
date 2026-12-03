@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -277,7 +278,7 @@ fun SearchScreen(
                 )
             }
             if (sourceSwitcher != null) {
-                Box(Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 4.dp)) {
+                Box(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                     sourceSwitcher()
                 }
             }
@@ -288,8 +289,16 @@ fun SearchScreen(
             // The same selector as the sources above it and a folder's tabs, so
             // the app has one look for "pick one of these".
             if (results != null && !suggesting && !searchingLibrary && !searchingAddons && !searchingPlatforms) {
+                val filterLabels = listOf(
+                    stringResource(Res.string.filter_all),
+                    stringResource(Res.string.songs),
+                    stringResource(Res.string.videos),
+                    stringResource(Res.string.albums),
+                    stringResource(Res.string.artists),
+                    stringResource(Res.string.playlists),
+                )
                 PillSegmentedControl(
-                    options = SEARCH_FILTER_LABELS,
+                    options = filterLabels,
                     selectedIndex = filter.ordinal,
                     onSelect = { onFilterChange(SearchFilter.entries[it]) },
                     modifier = Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER, bottom = 6.dp),
@@ -308,7 +317,7 @@ fun SearchScreen(
                 else -> null
             } }
         }
-        val resultSections = remember(successData, filter) { searchSections(successData.orEmpty(), filter) }
+        val resultSections = searchSections(successData.orEmpty(), filter)
         val topSearchResult = remember(successData) {
             successData.orEmpty().filterIsInstance<SearchResult.TopTrack>().firstOrNull()
         }
@@ -316,7 +325,7 @@ fun SearchScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth().imePadding(),
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
         ) {
             // Above everything else on the page: a line of a song is a much
@@ -550,24 +559,16 @@ private fun LazyListScope.lyricMatches(
     }
 }
 
-/**
- * The filter strip's labels, built once.
- *
- * They were built inside the screen, and they are the `remember` key of the pill
- * control — a fresh list on every recomposition meant every label was measured
- * again on every letter typed into the field.
- */
-private val SEARCH_FILTER_LABELS = SearchFilter.entries.map { it.label }
-
 /** The unfiltered page is useful only when its mixed result types are readable at a glance. */
+@Composable
 private fun searchSections(rows: List<SearchResult>, filter: SearchFilter): List<SearchSection> {
     if (filter != SearchFilter.ALL) return listOf(SearchSection(null, rows))
     return listOf(
-        SearchSection("Songs", rows.filterIsInstance<SearchResult.Track>()),
-        SearchSection("Artists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ARTIST }),
-        SearchSection("Albums", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ALBUM }),
-        SearchSection("Playlists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.PLAYLIST }),
-        SearchSection("More", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.OTHER }),
+        SearchSection(stringResource(Res.string.songs), rows.filterIsInstance<SearchResult.Track>()),
+        SearchSection(stringResource(Res.string.artists), rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ARTIST }),
+        SearchSection(stringResource(Res.string.albums), rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ALBUM }),
+        SearchSection(stringResource(Res.string.playlists), rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.PLAYLIST }),
+        SearchSection(stringResource(Res.string.more), rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.OTHER }),
     ).filter { it.rows.isNotEmpty() }
 }
 
@@ -725,12 +726,12 @@ private fun TopResultCard(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, top = 18.dp, bottom = 8.dp)
             .longPressMenuClickable(onClick = onPlay, onLongClick = onLongPress)
-            .contextClick(onLongPress),
+            .contextClick(onLongPress)
+            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, top = 18.dp, bottom = 8.dp),
     ) {
         Text(
-            text = "Top result",
+            text = stringResource(Res.string.top_result),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )
@@ -774,7 +775,7 @@ private fun TopResultCard(
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(Res.string.play))
+                Text(stringResource(Res.string.play), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             OutlinedButton(
                 onClick = onPlaylist,
@@ -782,7 +783,7 @@ private fun TopResultCard(
             ) {
                 Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(Res.string.playlist_action))
+                Text(stringResource(Res.string.playlist_action), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -910,13 +911,13 @@ private fun LazyListScope.searchTypeaheadDropdown(
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
         )
     }
-    items(typeaheadResults, key = { result ->
+    itemsIndexed(typeaheadResults, key = { index, result ->
         when (result) {
-            is SearchResult.Track -> "ta:track:${result.song.videoId}"
-            is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
-            is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
+            is SearchResult.Track -> "ta:track:${result.song.videoId}_$index"
+            is SearchResult.Browse -> "ta:browse:${result.item.browseId}_$index"
+            is SearchResult.TopTrack -> "ta:top:${result.song.videoId}_$index"
         }
-    }) { result ->
+    }) { _, result ->
         when (result) {
             is SearchResult.Track -> TypeaheadSongRow(
                 song = result.song,
@@ -928,7 +929,7 @@ private fun LazyListScope.searchTypeaheadDropdown(
             is SearchResult.Browse -> BrowseRow(
                 item = result.item,
                 onClick = { onBrowseClick(result.item) },
-                onLongPress = onSongLongPress?.let { { /* browse long-press not applicable */ } },
+                onLongPress = null,
             )
             is SearchResult.TopTrack -> TypeaheadSongRow(
                 song = result.song,
@@ -1164,6 +1165,7 @@ private fun RecentSearchEntityRow(
                 AsyncImage(
                     model = entity.artworkUrl,
                     contentDescription = null,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(52.dp)
                         .clip(RoundedCornerShape(8.dp))
@@ -1184,8 +1186,15 @@ private fun RecentSearchEntityRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
+                val fallbackType = when (entity.entityType) {
+                    EntityType.TRACK -> stringResource(Res.string.shelf_song_item)
+                    EntityType.ARTIST -> stringResource(Res.string.artist)
+                    EntityType.ALBUM -> stringResource(Res.string.album)
+                    EntityType.PLAYLIST -> stringResource(Res.string.playlist)
+                    else -> stringResource(Res.string.more)
+                }
                 Text(
-                    text = entity.subtitle.ifBlank { entity.entityType.name.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) } },
+                    text = entity.subtitle.ifBlank { fallbackType },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1228,6 +1237,7 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
         AsyncImage(
             model = item.thumbnailUrl.artworkAt(ROW_ART_PX),
             contentDescription = null,
+            contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(52.dp)
                 .clip(
@@ -1249,8 +1259,14 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val browseTypeLabel = when (item.type) {
+                BrowseType.ARTIST -> stringResource(Res.string.artist)
+                BrowseType.ALBUM -> stringResource(Res.string.album)
+                BrowseType.PLAYLIST -> stringResource(Res.string.playlist)
+                BrowseType.OTHER -> stringResource(Res.string.more)
+            }
             Text(
-                text = item.subtitle.ifBlank { item.type.name.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) } },
+                text = item.subtitle.ifBlank { browseTypeLabel },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

@@ -9,6 +9,7 @@ import com.rentalx.playa.auth.newOAuthState
 import com.rentalx.playa.auth.newPkcePair
 import com.rentalx.playa.data.Http
 import com.rentalx.playa.data.settings.AppSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +26,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class VkNotConfiguredException : IOException("VK ID client id is not configured for this build.")
+
+private class VkOAuthRejectedException(message: String) : IOException(message)
 
 data class VkAccount(val id: String, val name: String, val avatarUrl: String?)
 
@@ -106,7 +109,7 @@ object VkIdAuth {
             if (store.vkTokenExpiresAtMs > System.currentTimeMillis() + 60_000L) return@withLock latest
             val refresh = store.vkRefreshToken ?: return@withLock latest
             val device = store.vkDeviceId ?: return@withLock latest
-            runCatching {
+            try {
                 val state = newOAuthState()
                 val root = post(
                     "https://id.vk.ru/oauth2/auth",
@@ -119,8 +122,12 @@ object VkIdAuth {
                         .build(),
                 )
                 saveTokens(root, device)
-            }.getOrElse {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: VkOAuthRejectedException) {
                 AppSettings.clearVkAccount()
+                null
+            } catch (_: Exception) {
                 null
             }
         }
@@ -175,12 +182,32 @@ object VkIdAuth {
     private suspend fun post(url: String, body: okhttp3.RequestBody): JsonObject = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).header("Accept", "application/json").post(body).build()
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("VK authorization failed (${response.code})")
-            val root = json.parseToJsonElement(response.body.string()).jsonObject
-            root.text("error")?.let { throw IOException(root.text("error_description") ?: it) }
+            val rawBody = runCatching { response.body.string() }.getOrDefault("")
+            if (!response.isSuccessful) {
+                val message = "VK authorization failed (${response.code})"
+                if (response.code in AUTH_REJECT_CODES ||
+                    rawBody.contains("invalid_grant", ignoreCase = true) ||
+                    rawBody.contains("invalid_client", ignoreCase = true)
+                ) {
+                    throw VkOAuthRejectedException(message)
+                }
+                throw IOException(message)
+            }
+            val root = json.parseToJsonElement(rawBody).jsonObject
+            root.text("error")?.let { error ->
+                val message = root.text("error_description") ?: error
+                if (error.equals("invalid_grant", ignoreCase = true) ||
+                    error.equals("invalid_client", ignoreCase = true)
+                ) {
+                    throw VkOAuthRejectedException(message)
+                }
+                throw IOException(message)
+            }
             root
         }
     }
+
+    private val AUTH_REJECT_CODES = setOf(400, 401, 403)
 
     private fun redirectUri(): String = "${BuildConfig.VK_ID_REDIRECT_SCHEME}://vk.ru/blank.html"
 

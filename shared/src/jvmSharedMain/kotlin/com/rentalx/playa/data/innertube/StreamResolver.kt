@@ -740,7 +740,10 @@ object StreamResolver {
                         ?.also { offered = true }
                 }
             }.onSuccess { return@withContext it }
-                .onFailure { TrackLog.w(TAG, "extraction found no $format for $videoId: ${it.message}") }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    TrackLog.w(TAG, "extraction found no $format for $videoId: ${it.message}")
+                }
 
             // A rung above the ceiling beats no download at all; extraction does the same.
             found?.let { return@withContext it }

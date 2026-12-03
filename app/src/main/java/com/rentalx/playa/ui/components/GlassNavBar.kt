@@ -123,6 +123,7 @@ fun GlassNavBar(
     // Held through a state that is always current instead, which also keeps the
     // handler out of the key.
     val currentOnTabSelected by rememberUpdatedState(onTabSelected)
+    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
 
     // Search is the odd one out in the iOS 26 layout: a circle of its own beside
     // the pill rather than a quarter of it. It is the last tab in Playa's
@@ -132,7 +133,9 @@ fun GlassNavBar(
     // A factory, not a value — see the note in FloatingTabBar's header. Each of
     // the three surfaces gets its own glass modifier and so its own shape cache.
     // The theme's own glass tint, as the liquid top bar has it — no white wash.
-    val glassSurface: @Composable () -> Modifier = { Modifier.liquidGlass(shape = pillShape) }
+    val glassSurface: @Composable () -> Modifier = remember(pillShape) {
+        { Modifier.liquidGlass(shape = pillShape) }
+    }
 
     FloatingTabBar(
         selectedTabKey = selectedIndex,
@@ -221,25 +224,24 @@ fun GlassNavBar(
         ),
         // Held too: this is declared `Any?`, so a fresh list every pass is a
         // changed argument by identity and defeats skipping on its own.
-        contentKey = remember(selectedIndex, tabs, contentColor) {
-            listOf(selectedIndex, tabs, contentColor)
+        contentKey = remember(tabs, contentColor) {
+            listOf(tabs, contentColor)
         },
     ) {
         tabs.forEachIndexed { index, tab ->
-            val isSelected = index == selectedIndex
-            val tint = if (isSelected) selectedColor else unselectedColor
             val onClick = {
-                if (!isSelected) haptics.play(Haptic.Select)
+                if (index != currentSelectedIndex) haptics.play(Haptic.Select)
                 currentOnTabSelected(index)
             }
             if (index == standaloneIndex) {
                 standaloneTab(
                     key = index,
                     icon = {
+                        val isSelected = index == currentSelectedIndex
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
-                            tint = tint,
+                            tint = if (isSelected) selectedColor else unselectedColor,
                             modifier = Modifier.size(TAB_ICON_SIZE),
                         )
                     },
@@ -249,10 +251,11 @@ fun GlassNavBar(
                 tab(
                     key = index,
                     icon = {
+                        val isSelected = index == currentSelectedIndex
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
-                            tint = tint,
+                            tint = if (isSelected) selectedColor else unselectedColor,
                             modifier = Modifier.size(TAB_ICON_SIZE),
                         )
                     },
@@ -307,16 +310,22 @@ private fun GlassNowPlaying(
         label = "accessoryPressScale",
     )
 
-    val titleStyle = MaterialTheme.typography.titleMedium.copy(
-        fontSize = ACCESSORY_TITLE_SIZE,
-        fontWeight = ACCESSORY_TITLE_WEIGHT,
-        letterSpacing = ACCESSORY_TITLE_TRACKING,
-    )
-    val artistStyle = MaterialTheme.typography.bodyMedium.copy(
-        fontSize = ACCESSORY_ARTIST_SIZE,
-        letterSpacing = ACCESSORY_ARTIST_TRACKING,
-    )
-    val glyphSlot = if (isInline) 32.dp else 40.dp
+    val baseTitleStyle = MaterialTheme.typography.titleMedium
+    val baseArtistStyle = MaterialTheme.typography.bodyMedium
+    val titleStyle = remember(baseTitleStyle) {
+        baseTitleStyle.copy(
+            fontSize = ACCESSORY_TITLE_SIZE,
+            fontWeight = ACCESSORY_TITLE_WEIGHT,
+            letterSpacing = ACCESSORY_TITLE_TRACKING,
+        )
+    }
+    val artistStyle = remember(baseArtistStyle) {
+        baseArtistStyle.copy(
+            fontSize = ACCESSORY_ARTIST_SIZE,
+            letterSpacing = ACCESSORY_ARTIST_TRACKING,
+        )
+    }
+    val glyphSlot = if (isInline) 40.dp else 44.dp
     val glyphSize = if (isInline) 24.dp else EXPANDED_GLYPH_SIZE
 
     Box(
@@ -375,10 +384,7 @@ private fun GlassNowPlaying(
         ) {
             // A music video plays in the cover's place at its own 16:9, as in
             // the floating mini player; the full player takes it over when up.
-            val artWidth by animateDpAsState(
-                targetValue = if (song.isVideo) ACCESSORY_ART_SIZE * (16f / 9f) else ACCESSORY_ART_SIZE,
-                label = "glassMiniArtWidth",
-            )
+            val artWidth = if (song.isVideo) ACCESSORY_ART_SIZE * (16f / 9f) else ACCESSORY_ART_SIZE
             Box(
                 modifier = Modifier
                     .size(width = artWidth, height = ACCESSORY_ART_SIZE)

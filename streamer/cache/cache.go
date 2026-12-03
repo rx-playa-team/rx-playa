@@ -74,10 +74,16 @@ const (
 // result is reused only while master is older than it, so replacing the
 // source file re-encodes instead of serving a stale copy.
 func (c *Cache) Ensure(ctx context.Context, key, master string) (string, error) {
-	if strings.Contains(key, "..") || filepath.IsAbs(key) {
+	if !validKey(key) {
 		return "", errors.New("cache: bad key")
 	}
 	dst := c.Path(key)
+	cleanDir := filepath.Clean(c.dir)
+	cleanDst := filepath.Clean(dst)
+	if rel, err := filepath.Rel(cleanDir, cleanDst); err != nil || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("cache: bad key")
+	}
 	if c.fresh(dst, master) {
 		return dst, nil
 	}
@@ -118,14 +124,32 @@ func (c *Cache) claim(key string) (done chan struct{}, lead bool) {
 	return ch, true
 }
 
+func validKey(key string) bool {
+	if key == "" || filepath.IsAbs(key) {
+		return false
+	}
+	clean := filepath.Clean(filepath.FromSlash(key))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(key, func(r rune) bool {
+		return r == '/' || r == '\\' || r == filepath.Separator
+	}) {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // encode fills the cache as the key's leader and closes the claim when the
 // result — file or error — is on disk either way.
 func (c *Cache) encode(ctx context.Context, key, dst, master string, done chan struct{}) (string, error) {
 	defer func() {
-		close(done)
 		c.mu.Lock()
 		delete(c.busy, key)
 		c.mu.Unlock()
+		close(done)
 	}()
 
 	select {

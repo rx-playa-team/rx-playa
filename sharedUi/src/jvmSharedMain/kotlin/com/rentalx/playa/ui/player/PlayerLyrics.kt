@@ -706,11 +706,15 @@ private fun rememberLyricClock(
     trackKey: Any,
     playhead: LyricPlayhead,
     isPlaying: Boolean,
+    active: Boolean = true,
 ): MutableLongState {
     val clock = remember(trackKey) {
         mutableLongStateOf(Snapshot.withoutReadObservation { playhead.positionMs })
     }
     val engine = remember(trackKey) { LyricClock(clock.longValue) }
+
+    // Hidden panels (e.g. offscreen prewarmed lyrics) stay completely dormant until active.
+    if (!active) return clock
 
     // Not moving: each reading is the truth, including a seek made while paused.
     // Followed off the snapshot rather than read here, so a reading recomposes
@@ -1796,8 +1800,8 @@ internal fun LyricsPanel(
     centerFocus: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val panelPlaying = isPlaying && active
-    val clock = rememberLyricClock(trackKey, playhead, panelPlaying)
+    val panelPlaying = active && isPlaying
+    val clock = rememberLyricClock(trackKey, playhead, panelPlaying, active = active)
     val subReveal = rememberSubLyricsReveal(subLines, trackKey)
 
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
@@ -2067,7 +2071,10 @@ internal fun LyricsPanel(
         ),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        itemsIndexed(lines) { index, line ->
+        itemsIndexed(
+            items = lines,
+            key = { index, line -> "${index}_${line.timeMs}" },
+        ) { index, line ->
             if (!isSynced && isGeniusSectionHeader(line.text)) {
                 val sectionTitle = line.text.removePrefix("[").removeSuffix("]").trim()
                 Column(
@@ -2894,15 +2901,6 @@ private fun CurrentLyricLine(
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
     ) {
-        if (instrumental) {
-            Icon(
-                imageVector = PlayaIcons.Instrumental,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-        }
         AnimatedContent(
             targetState = Triple(index, current, text),
             transitionSpec = {
@@ -2912,9 +2910,6 @@ private fun CurrentLyricLine(
                         SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() })
                     )
                 } else {
-                    // The arriving line is not faded in: each line's own dynamic
-                    // fade (see the content below) has already taken the old line
-                    // out, so the new one slides straight up at full strength.
                     slideInVertically(animationSpec = tween(duration, easing = FastOutSlowInEasing)) { height -> (height * 0.35f).toInt() }
                         .togetherWith(
                             fadeOut(animationSpec = tween(duration, easing = FastOutSlowInEasing)) +
@@ -2929,11 +2924,6 @@ private fun CurrentLyricLine(
         ) { (itemIndex, lineItem, lineText) ->
             val itemInstrumental = lineItem == null || lineItem.isGap
             val swept = lineItem?.takeIf { !itemInstrumental && it.isWordSynced }
-            // Each line carries its own fade, read against its own end: the line
-            // leaving the strip is already faded out and stays that way while it
-            // slides off, and the one arriving is at full strength from its
-            // first frame. A single fade on the row would hand the old line the
-            // new line's alpha the instant the index changed.
             val fading = Modifier.graphicsLayer {
                 if (itemInstrumental) return@graphicsLayer
                 val start = lines.getOrNull(itemIndex)?.timeMs ?: 0L
@@ -2945,11 +2935,30 @@ private fun CurrentLyricLine(
                 val remaining = (end - clock.longValue).toFloat()
                 alpha = 0.78f * (remaining / fade).coerceIn(0f, 1f)
             }
-            if (swept != null) {
+            if (itemInstrumental) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (isRtl(lineText)) Arrangement.End else Arrangement.Start,
+                ) {
+                    Icon(
+                        imageVector = PlayaIcons.Instrumental,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = lineText,
+                        style = voiceStyle(stripStyle, lineText, alignEnd = false, laneLocked = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else if (swept != null) {
                 SweptLyricLine(
                     line = swept,
                     clock = clock,
-                    style = voiceStyle(stripStyle, text, alignEnd = false, laneLocked = false),
+                    style = voiceStyle(stripStyle, lineText, alignEnd = false, laneLocked = false),
                     dimAlpha = UNSUNG_ALPHA_STRIP,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

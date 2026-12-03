@@ -157,39 +157,52 @@ public:
     std::unique_ptr<Slot> feedbackSlot;
 
     Session(int fd, const std::vector<Candidate> &candidates) {
-        // NO_DEVICE_DISCOVERY is required on Android: the USB permission grant
-        // is the file descriptor, not a scan of /dev.
-        libusb_init_option option{};
-        option.option = LIBUSB_OPTION_NO_DEVICE_DISCOVERY;
-        check(libusb_init_context(&context, &option, 1));
-        check(libusb_wrap_sys_device(context, static_cast<intptr_t>(fd), &handle));
-        highSpeed = libusb_get_device_speed(libusb_get_device(handle)) >= LIBUSB_SPEED_HIGH;
-        check(libusb_set_auto_detach_kernel_driver(handle, 1));
-        std::string failure = "No supported USB endpoint";
-        for (size_t i = 0; i < candidates.size(); ++i) {
-            try {
-                configure(candidates[i]);
-            } catch (const std::exception &e) {
-                failure = e.what();
-                release();
-                continue;
+        try {
+            // NO_DEVICE_DISCOVERY is required on Android: the USB permission grant
+            // is the file descriptor, not a scan of /dev.
+            libusb_init_option option{};
+            option.option = LIBUSB_OPTION_NO_DEVICE_DISCOVERY;
+            check(libusb_init_context(&context, &option, 1));
+            check(libusb_wrap_sys_device(context, static_cast<intptr_t>(fd), &handle));
+            highSpeed = libusb_get_device_speed(libusb_get_device(handle)) >= LIBUSB_SPEED_HIGH;
+            check(libusb_set_auto_detach_kernel_driver(handle, 1));
+            std::string failure = "No supported USB endpoint";
+            for (size_t i = 0; i < candidates.size(); ++i) {
+                try {
+                    configure(candidates[i]);
+                } catch (const std::exception &e) {
+                    failure = e.what();
+                    release();
+                    continue;
+                }
+                chosenIndex = static_cast<int>(i);
+                const int packets = packetsPerTransfer();
+                for (int s = 0; s < 4; ++s) slots.push_back(std::make_unique<Slot>(packets, chosen.data.maxPacket));
+                if (chosen.hasFeedback) feedbackSlot = std::make_unique<Slot>(1, chosen.feedback.maxPacket);
+                return;
             }
-            chosenIndex = static_cast<int>(i);
-            const int packets = packetsPerTransfer();
-            for (int s = 0; s < 4; ++s) slots.push_back(std::make_unique<Slot>(packets, chosen.data.maxPacket));
-            if (chosen.hasFeedback) feedbackSlot = std::make_unique<Slot>(1, chosen.feedback.maxPacket);
-            return;
+            throw std::runtime_error(failure);
+        } catch (...) {
+            cleanup();
+            throw;
         }
-        throw std::runtime_error(failure);
     }
 
-    ~Session() {
+    ~Session() { cleanup(); }
+
+    void cleanup() {
         drain();
         slots.clear();
         feedbackSlot.reset();
         release();
-        if (handle) libusb_close(handle);
-        if (context) libusb_exit(context);
+        if (handle) {
+            libusb_close(handle);
+            handle = nullptr;
+        }
+        if (context) {
+            libusb_exit(context);
+            context = nullptr;
+        }
     }
 
     int packetsPerTransfer() const {
@@ -531,12 +544,18 @@ std::vector<Candidate> decode(const jint *v, jsize length) {
         candidate.clock = c[4];
         candidate.data.address = static_cast<uint8_t>(c[5]);
         candidate.data.attributes = static_cast<uint8_t>(c[6]);
+        require(c[7] > 0, "Invalid USB data packet size");
         candidate.data.maxPacket = static_cast<size_t>(c[7]);
         candidate.data.interval = c[8];
         candidate.data.rateControl = c[9] != 0;
         candidate.hasFeedback = c[10] >= 0;
         candidate.feedback.address = static_cast<uint8_t>(c[10]);
-        candidate.feedback.maxPacket = static_cast<size_t>(c[11]);
+        if (candidate.hasFeedback) {
+            require(c[11] > 0 && c[11] <= 3072, "Invalid USB feedback packet size");
+            candidate.feedback.maxPacket = static_cast<size_t>(c[11]);
+        } else {
+            candidate.feedback.maxPacket = 0;
+        }
         candidate.format.sampleRate = static_cast<uint32_t>(c[12]);
         candidate.format.channels = c[13];
         candidate.format.subslot = c[14];
@@ -557,7 +576,9 @@ std::vector<Candidate> decode(const jint *v, jsize length) {
 extern "C" {
 JNIEXPORT jlong JNICALL JNI_USB(open)(JNIEnv *env, jobject, jint fd, jintArray candidates) {
     try {
+        require(candidates != nullptr, "Invalid USB candidate list");
         const jsize length = env->GetArrayLength(candidates);
+        require(length > 0 && length % kCandidateInts == 0, "Invalid USB candidate list");
         std::vector<jint> values(static_cast<size_t>(length));
         env->GetIntArrayRegion(candidates, 0, length, values.data());
         auto output = std::make_shared<Output>(fd, decode(values.data(), length));
@@ -578,6 +599,7 @@ JNIEXPORT jint JNICALL JNI_USB(capacity)(JNIEnv *env, jobject, jlong handle) {
 }
 JNIEXPORT jint JNICALL JNI_USB(write)(JNIEnv *env, jobject, jlong handle, jobject buffer, jint offset, jint count) {
     try {
+        require(buffer != nullptr, "Invalid PCM buffer");
         auto *data = static_cast<uint8_t *>(env->GetDirectBufferAddress(buffer));
         const auto size = env->GetDirectBufferCapacity(buffer);
         require(data && offset >= 0 && count >= 0 && offset <= size && count <= size - offset, "Invalid PCM buffer");
@@ -599,10 +621,13 @@ JNIEXPORT jlong JNICALL JNI_USB(frames)(JNIEnv *env, jobject, jlong handle) {
 JNIEXPORT jbyteArray JNICALL JNI_USB(control)(JNIEnv *env, jobject, jlong handle, jboolean input, jint request,
                                               jint value, jint index, jbyteArray data) {
     try {
+        require(data != nullptr, "Invalid USB control buffer");
         const jsize length = env->GetArrayLength(data);
         require(length >= 0 && length <= 1024, "Invalid USB control length");
         std::vector<uint8_t> bytes(static_cast<size_t>(length));
-        env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte *>(bytes.data()));
+        if (length > 0) {
+            env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte *>(bytes.data()));
+        }
         auto reply = get(handle)->control(input, request, value, index, std::move(bytes));
         auto result = env->NewByteArray(static_cast<jsize>(reply.size()));
         if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(reply.size()),

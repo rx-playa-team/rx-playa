@@ -220,7 +220,7 @@ fun DownloadManagerPage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // The title is the bar's, in the same style as the new-playlist
@@ -247,7 +247,7 @@ fun DownloadManagerPage(
                         ) {
                             Text(stringResource(R.string.cancel_all))
                         }
-                    } else {
+                    } else if (items.isNotEmpty()) {
                         TextButton(
                             onClick = {
                                 DownloadSession.clear()
@@ -268,7 +268,7 @@ fun DownloadManagerPage(
                         progress = { session.fraction },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
+                            .padding(horizontal = 16.dp)
                             .height(3.dp),
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
@@ -306,7 +306,7 @@ private fun DownloadManagerRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(ART_SIZE), contentAlignment = Alignment.Center) {
@@ -371,19 +371,30 @@ private fun DownloadManagerRow(
             when (progress) {
                 is DownloadProgress.Queued -> RowStatus(stringResource(R.string.queued))
                 is DownloadProgress.Running -> {
-                    LinearProgressIndicator(
+                    val progressModifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                    if (progress.fraction > 0f) {
+                        LinearProgressIndicator(
+                            progress = { progress.fraction },
+                            modifier = progressModifier,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            strokeCap = StrokeCap.Round,
+                            gapSize = 0.dp,
+                            drawStopIndicator = {},
+                        )
+                    } else {
                         // Indeterminate until the first response names a
                         // length — a bar frozen at nothing reads as broken.
-                        progress = { progress.fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                        strokeCap = StrokeCap.Round,
-                        gapSize = 0.dp,
-                        drawStopIndicator = {},
-                    )
+                        LinearProgressIndicator(
+                            modifier = progressModifier,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            strokeCap = StrokeCap.Round,
+                            gapSize = 0.dp,
+                        )
+                    }
                     Spacer(Modifier.height(3.dp))
                     RowStatus(
                         if (progress.fraction > 0f) {

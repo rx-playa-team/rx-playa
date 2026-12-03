@@ -388,11 +388,13 @@ fun MiniPlayer(
             else -> RoundedCornerShape(percent = 50)
         }
     }
+    val compactWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 380
+    val barGutter = if (compactWidth) 10.dp else BAR_GUTTER
     Box(
         modifier = modifier
             // The skin's dock floats at 16dp either side; the card above it
             // shares that edge, so the two read as one stack.
-            .padding(horizontal = if (material3) 16.dp else BAR_GUTTER)
+            .padding(horizontal = barGutter)
             // Ahead of the surface, so a pull lifts the whole of it, frost and all.
             .miniPlayerGestures(
                 pull = pull,

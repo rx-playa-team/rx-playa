@@ -121,7 +121,7 @@ func opusCaches(root string, encoders int, logger *log.Logger) map[int]*cache.Ca
 // is exactly the track everyone is about to ask for.
 func evictLoop(ctx context.Context, st *store.Store, caches map[int]*cache.Cache,
 	limit int64, every time.Duration, logger *log.Logger) {
-	if len(caches) == 0 || limit <= 0 {
+	if len(caches) == 0 || limit <= 0 || every <= 0 {
 		return
 	}
 	t := time.NewTicker(every)

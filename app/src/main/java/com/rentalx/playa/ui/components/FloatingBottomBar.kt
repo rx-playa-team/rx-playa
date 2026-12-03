@@ -52,6 +52,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -89,7 +91,7 @@ data class BottomTab(
 internal val PILL_INSET = 4.dp
 
 /** Side gutter of the floating bar on a normal-width screen. */
-internal val NAV_BAR_GUTTER = 19.dp
+internal val NAV_BAR_GUTTER = BAR_GUTTER
 
 /** How far above the system inset the bar floats. */
 internal val NAV_BAR_LIFT = 6.dp
@@ -164,7 +166,9 @@ fun FloatingBottomBar(
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val haptics = rememberHaptics()
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentIsRtl by rememberUpdatedState(isRtl)
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
     val slots = Slots(rowSize.width, tabs.size, with(density) { TAB_SLOT_GAP.toPx() }, density)
@@ -250,12 +254,7 @@ fun FloatingBottomBar(
                         } else {
                             0f
                         }
-                        translationX = offset
-                        // Around its own centre, so the indicator draws out
-                        // both ways rather than growing a tail off one edge —
-                        // a leading edge that ran ahead of the glyph it is
-                        // meant to be behind would read as two things moving,
-                        // not one thing stretching.
+                        translationX = if (isRtl) -offset else offset
                         scaleX = 1f + lag * STRETCH
                         scaleY = 1f - lag * STRETCH * SQUASH
                     }
@@ -304,7 +303,7 @@ fun FloatingBottomBar(
                         onHorizontalDrag = { _, delta ->
                             val step = currentSlots.stepPx
                             if (!currentSlots.usable || step <= 0f) return@detectHorizontalDragGestures
-                            totalDrag += delta
+                            totalDrag += if (currentIsRtl) -delta else delta
                             val absoluteIndexFloat = (dragStartIndex + totalDrag / step)
                                 .coerceIn(0f, currentLastIndex.toFloat())
                             // Never past the first or the last slot, even when

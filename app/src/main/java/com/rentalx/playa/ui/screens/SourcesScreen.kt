@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,10 +165,15 @@ fun SourcesScreen(
     // was any good, and the only place a manifest that fails validation gets to
     // say why. Except an addon waiting on a lossless output: it is not to be
     // contacted at all until one is connected, and connecting one re-runs this.
-    val probeKey = configs.filter { it.kind.needsServer }
+    val probeKey = configs.filter { it.kind.needsServer && it.kind != SourceKind.FLASHMUSIC }
         .joinToString { "${it.id}@${it.baseUrl}@${it.checkValidLossless}" } + "@${losslessOutput.capable}"
     LaunchedEffect(probeKey) {
-        configs.filter { it.kind.needsServer && it.isComplete && !it.awaitsLosslessOutput }.forEach { config ->
+        configs.filter {
+            it.kind.needsServer &&
+                it.kind != SourceKind.FLASHMUSIC &&
+                it.isComplete &&
+                !it.awaitsLosslessOutput
+        }.forEach { config ->
             val source = SourceRegistry.instance(config.id) ?: return@forEach
             health[config.id] = withContext(Dispatchers.IO) {
                 runCatching { source.health() }
@@ -261,12 +267,9 @@ fun SourcesScreen(
                         // Anything the user configured is theirs to edit or
                         // delete. JioSaavn and YouTube have no address to
                         // change, so a tap on them would open an empty editor.
-                        onClick = if (config.kind.needsServer) ({
-                            if (config.kind == SourceKind.FLASHMUSIC) {
-                                openFlashMusic = config
-                            } else {
-                                onEditSource(config)
-                            }
+                        // FlashMusic is temporarily locked off until backend rollout is ready.
+                        onClick = if (config.kind.needsServer && config.kind != SourceKind.FLASHMUSIC) ({
+                            onEditSource(config)
                         }) else null,
                         // YouTube gets no switch at all — see
                         // [SourceRegistry.setEnabled] for why one would be a lie.
@@ -275,6 +278,7 @@ fun SourcesScreen(
                         } else {
                             ({ enabled -> SourceRegistry.setEnabled(config.id, enabled) })
                         },
+                        toggleEnabled = config.kind != SourceKind.FLASHMUSIC,
                         handle = handle,
                     )
                 }
@@ -303,7 +307,9 @@ fun SourcesScreen(
                 BluetoothCodecPermissionRow()
             }
 
-            RowDivider()
+            if (fixed.isNotEmpty() || (waiting && losslessOutput.bluetoothCodecUnknown)) {
+                RowDivider()
+            }
             AddSourceRow(
                 onClick = { onEditSource(SourceConfig(kind = SourceKind.ADDON)) },
             )
@@ -498,8 +504,13 @@ private fun ReorderableAddons(
         return
     }
 
-    var liveOrder by remember(addons) { mutableStateOf(addons) }
+    val liveOrder = remember { mutableStateOf(addons) }
+    val currentAddons by rememberUpdatedState(addons)
+    val currentOnReorder by rememberUpdatedState(onReorder)
     var dragged by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(addons) {
+        if (dragged == null) liveOrder.value = addons
+    }
 
     /** Distance the finger has covered since this gesture began, in pixels. */
     var totalDrag by remember { mutableFloatStateOf(0f) }
@@ -514,7 +525,7 @@ private fun ReorderableAddons(
     var pitchPx by remember { mutableFloatStateOf(0f) }
     var lockedPitchPx by remember { mutableFloatStateOf(0f) }
 
-    liveOrder.forEachIndexed { index, config ->
+    liveOrder.value.forEachIndexed { index, config ->
         // Keyed on the config's id so this composable — gesture and all —
         // follows that addon from slot to slot. Matched by position instead,
         // the first swap would change the key under the finger, restart the
@@ -536,7 +547,7 @@ private fun ReorderableAddons(
                         // this by exactly as much, and the row does not budge.
                         translationY = if (isDragging) {
                             totalDrag -
-                                (liveOrder.indexOfFirst { it.id == config.id } - startIndex) * lockedPitchPx
+                                (liveOrder.value.indexOfFirst { it.id == config.id } - startIndex) * lockedPitchPx
                         } else {
                             0f
                         }
@@ -557,14 +568,14 @@ private fun ReorderableAddons(
                                     onDragStart = {
                                         dragged = config.id
                                         totalDrag = 0f
-                                        startIndex = liveOrder.indexOfFirst { it.id == config.id }
+                                        startIndex = liveOrder.value.indexOfFirst { it.id == config.id }
                                         lockedPitchPx = pitchPx
                                     },
                                     onDrag = { change, delta ->
                                         change.consume()
                                         val pitch = lockedPitchPx
                                         if (pitch <= 0f) return@detectDragGestures
-                                        var at = liveOrder.indexOfFirst { it.id == config.id }
+                                        var at = liveOrder.value.indexOfFirst { it.id == config.id }
                                         if (at < 0) return@detectDragGestures
 
                                         // Held past either end the row stops
@@ -573,7 +584,7 @@ private fun ReorderableAddons(
                                         // dragged all the way back.
                                         totalDrag = (totalDrag + delta.y).coerceIn(
                                             -startIndex * pitch,
-                                            (liveOrder.lastIndex - startIndex) * pitch,
+                                            (liveOrder.value.lastIndex - startIndex) * pitch,
                                         )
 
                                         // A loop, not an `if`: one pointer event
@@ -583,12 +594,12 @@ private fun ReorderableAddons(
                                         while (true) {
                                             val travelled = totalDrag / pitch
                                             val moved = (at - startIndex).toFloat()
-                                            if (travelled > moved + SWAP_THRESHOLD && at < liveOrder.lastIndex) {
-                                                liveOrder = liveOrder.toMutableList()
+                                            if (travelled > moved + SWAP_THRESHOLD && at < liveOrder.value.lastIndex) {
+                                                liveOrder.value = liveOrder.value.toMutableList()
                                                     .apply { add(at + 1, removeAt(at)) }
                                                 at++
                                             } else if (travelled < moved - SWAP_THRESHOLD && at > 0) {
-                                                liveOrder = liveOrder.toMutableList()
+                                                liveOrder.value = liveOrder.value.toMutableList()
                                                     .apply { add(at - 1, removeAt(at)) }
                                                 at--
                                             } else {
@@ -599,12 +610,12 @@ private fun ReorderableAddons(
                                     onDragEnd = {
                                         dragged = null
                                         totalDrag = 0f
-                                        onReorder(liveOrder)
+                                        currentOnReorder(liveOrder.value)
                                     },
                                     onDragCancel = {
                                         dragged = null
                                         totalDrag = 0f
-                                        liveOrder = addons
+                                        liveOrder.value = currentAddons
                                     },
                                 )
                             },
@@ -766,6 +777,7 @@ private fun SourceRow(
     onClick: (() -> Unit)?,
     /** Null for a source that cannot be switched off, which gets a label instead. */
     onToggle: ((Boolean) -> Unit)?,
+    toggleEnabled: Boolean = true,
     /** On, but skipped by the ceiling the current connection is set to. */
     skippedByQuality: Boolean = false,
     /** On, but its addon needs a lossless output and this is what is connected instead. Null when not waiting. */
@@ -922,13 +934,13 @@ private fun SourceRow(
             )
         } else {
             IosSwitch(
-                checked = config.enabled,
+                checked = config.enabled && toggleEnabled,
                 onCheckedChange = onToggle,
+                enabled = toggleEnabled,
             )
         }
-        // A chevron, not a bare tap: a row that opens a page says so, and the
-        // FlashMusic row is the only one here that does.
-        if (config.kind == SourceKind.FLASHMUSIC) {
+        // A chevron, not a bare tap: a row that opens a page says so.
+        if (config.kind == SourceKind.FLASHMUSIC && onClick != null) {
             Spacer(Modifier.width(4.dp))
             Icon(
                 imageVector = SfIcons.ChevronRight,
@@ -947,19 +959,10 @@ private fun SourceRow(
     }
 }
 
-@Composable
-private fun AudioQuality.localizedLabel(): String = stringResource(
-    when (this) {
-        AudioQuality.LOW -> R.string.low
-        AudioQuality.MEDIUM -> R.string.medium
-        AudioQuality.HIGH -> R.string.high
-        AudioQuality.LOSSLESS -> R.string.lossless
-    },
-)
-
 /** The second line of a row: what this source is, or what is wrong with it. */
 @Composable
 private fun SourceConfig.statusLine(health: SourceHealth?): String = when {
+    kind == SourceKind.FLASHMUSIC -> stringResource(R.string.flashmusic_temporarily_disabled)
     !isComplete -> stringResource(R.string.source_setup_required)
     kind == SourceKind.JIOSAAVN -> stringResource(R.string.jiosaavn_mismatch_warning)
     // Downloads are a line of their own under this one — see [SourceRow].

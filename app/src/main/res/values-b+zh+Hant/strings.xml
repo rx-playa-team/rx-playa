@@ -1630,4 +1630,8 @@
     <string name="download_folder_existing_note">先前下載的曲目會留在原處。</string>
     <string name="download_folder_reset">使用預設資料夾</string>
     <string name="download_folder_reset_subtitle">回到本應用程式的儲存空間</string>
+    <string name="filter_all">全部</string>
+    <string name="vless_probe_ok">正常 · %1$d 毫秒</string>
+    <string name="vless_probe_error">錯誤：%1$s</string>
+    <string name="flashmusic_temporarily_disabled">此版本暫時無法使用</string>
 </resources>

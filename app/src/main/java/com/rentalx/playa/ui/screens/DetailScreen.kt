@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -807,11 +809,13 @@ fun DetailScreen(
                         }
                     }
                     if (allSongsShown) {
+                        val isAllCurrent = playingRowMatcher(state.data, currentSong)
                         itemsIndexed(
                             items = state.data,
                             key = { position, song -> "artist_all_${position}_${song.videoId}" },
+                            contentType = { _, _ -> "songRow" },
                         ) { position, song ->
-                            val isCurrent = playingRowMatcher(listOf(song), currentSong)(song)
+                            val isCurrent = isAllCurrent(song)
                             SongRow(
                                 song = song,
                                 onClick = { onSongClick(state.data, position) },
@@ -926,7 +930,11 @@ fun DetailScreen(
             }
 
             // Albums / Singles & EPs carousels (artist pages).
-            items(page.sections) { shelf ->
+            itemsIndexed(
+                items = page.sections,
+                key = { idx, shelf -> "artist_section_${idx}_${shelf.title}" },
+                contentType = { _, _ -> "artistCarousel" },
+            ) { _, shelf ->
                 val canShowAll = shelf.items.size > ARTIST_ROW_MAX_ITEMS
                 val displayItems = remember(shelf.items) {
                     if (canShowAll) shelf.items.take(ARTIST_ROW_MAX_ITEMS) else shelf.items
@@ -945,7 +953,11 @@ fun DetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         flingBehavior = rememberSnapFlingBehavior(lazyListState = carouselState),
                     ) {
-                        items(displayItems) { item ->
+                        itemsIndexed(
+                            items = displayItems,
+                            key = { idx, item -> "artist_card_${idx}_${item.browseId ?: item.videoId ?: item.title}" },
+                            contentType = { _, _ -> "sectionCard" },
+                        ) { _, item ->
                             SectionCard(
                                 item = item,
                                 palette = palette,
@@ -1722,7 +1734,13 @@ private fun ActionPill(
     // Resume rather than a flat tap: both start a queue, and the rising pair
     // says so.
     val haptics = rememberHaptics()
-    val content = if (filled) Color.Black else MaterialTheme.colorScheme.onSurface
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val content = if (filled) {
+        if (isLight) MaterialTheme.colorScheme.background else Color.Black
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val fillSurface = if (isLight) MaterialTheme.colorScheme.onBackground else Color.White
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val breath = if (animated && !reduceAnimation) {
         val transition = rememberInfiniteTransition(label = "rxWaveAction")
@@ -1746,19 +1764,19 @@ private fun ActionPill(
             .clip(CircleShape)
             .then(
                 if (filled) {
-                    Modifier.background(Color.White)
+                    Modifier.background(fillSurface)
                 } else {
                     Modifier
-                        .background(Color.White.copy(alpha = LIGHT_FILL_ALPHA), CircleShape)
+                        .background(fillSurface.copy(alpha = LIGHT_FILL_ALPHA), CircleShape)
                         .liquidGlassRim(CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
+                        .border(1.dp, fillSurface.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
                 },
             )
             .clickable {
                 haptics.play(Haptic.Resume)
                 onClick()
             }
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1774,6 +1792,7 @@ private fun ActionPill(
             style = MaterialTheme.typography.titleMedium,
             color = content,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -2008,7 +2027,7 @@ private fun AboutSignature(
             model = request,
             contentDescription = name,
             contentScale = ContentScale.Fit,
-            colorFilter = if (isSvg) ColorFilter.tint(Color.White) else null,
+            colorFilter = if (isSvg) ColorFilter.tint(palette.onBackground) else null,
             onState = { if (it is AsyncImagePainter.State.Success) loaded = true },
             modifier = Modifier
                 .padding(top = 20.dp, bottom = 6.dp)
@@ -2059,14 +2078,19 @@ private fun AboutSection(
                 .let { m -> if (clipped || expanded) m.clickable { expanded = !expanded } else m },
         )
         if (clipped || expanded) {
-            Text(
-                text = stringResource(if (expanded) R.string.less else R.string.more),
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.accent,
+            Box(
                 modifier = Modifier
-                    .padding(horizontal = horizontalPadding, vertical = 4.dp)
-                    .clickable { expanded = !expanded },
-            )
+                    .heightIn(min = 48.dp)
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = horizontalPadding, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = stringResource(if (expanded) R.string.less else R.string.more),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.accent,
+                )
+            }
         }
         if (stats != null) {
             Spacer(Modifier.height(if (text != null) 12.dp else 4.dp))
@@ -2321,7 +2345,6 @@ private fun TopReleaseCard(
             .clip(shape)
             .background(Color.White.copy(alpha = LIGHT_FILL_ALPHA), shape)
             .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), shape)
-            .clip(shape)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .padding(
                 start = TOP_RELEASE_INSET,
@@ -2334,6 +2357,7 @@ private fun TopReleaseCard(
         AsyncImage(
             model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
             contentDescription = null,
+            contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(96.dp)
                 .clip(coverShape)
@@ -2496,7 +2520,14 @@ private fun ArtistShelfGridPage(
                 .fillMaxSize()
                 .padding(horizontal = PAGE_GUTTER),
         ) {
-            items(shelf.items, key = { it.browseId ?: it.videoId ?: it.title }) { item ->
+            items(
+                count = shelf.items.size,
+                key = { index ->
+                    val item = shelf.items[index]
+                    "${item.browseId ?: item.videoId ?: item.title}:$index"
+                },
+            ) { index ->
+                val item = shelf.items[index]
                 SectionCard(
                     item = item,
                     palette = palette,
@@ -2557,8 +2588,8 @@ private fun DetailPage.placeholderIcon(): ImageVector = deviceFolderIcon(browseI
 
 /** "10 tracks" → "10 Tracks", "playlist" → "Playlist". */
 private fun String.capitalizeWords(): String =
-    split(' ').joinToString(" ") { word ->
-        word.replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    trim().split(Regex("\\s+")).joinToString(" ") { word ->
+        word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
     }
 
 /** Subtitle words that name what a page *is* rather than who made it. */

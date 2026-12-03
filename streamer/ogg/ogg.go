@@ -44,15 +44,19 @@ const (
 	FlagEOS          = 0x04
 )
 
+const noGranule = ^uint64(0)
+
 // Writer serialises packets into an Ogg stream on a single logical bitstream.
 type Writer struct {
-	w        interface{ Write([]byte) (int, error) }
-	serial   uint32
-	seq      uint32
-	granule  uint64
-	segments []byte
-	body     []byte
-	buf      []byte
+	w                interface{ Write([]byte) (int, error) }
+	serial           uint32
+	seq              uint32
+	granule          uint64
+	segments         []byte
+	body             []byte
+	buf              []byte
+	continuing       bool
+	packetEndsOnPage bool
 }
 
 // NewWriter returns a writer for one logical stream identified by serial.
@@ -66,19 +70,26 @@ func (o *Writer) SetGranule(g uint64) { o.granule = g }
 // Granule is the position most recently stamped.
 func (o *Writer) Granule() uint64 { return o.granule }
 
-// WritePacket appends a packet to the page being built. Packets are flushed to
-// the writer when the page fills (255 lacing values) or when Flush is called.
+// WritePacket appends a packet to the page being built. Intermediate pages for
+// packets spanning more than 255 segments are flushed automatically with
+// granule = -1 and continuation flags on subsequent pages.
 func (o *Writer) WritePacket(p []byte) error {
+	if len(o.segments) >= 255 {
+		if err := o.flush(0); err != nil {
+			return err
+		}
+	}
 	// A packet is split into 255-byte lacing values; a value below 255 ends it.
 	// A zero-length packet is a single zero lace.
 	n := len(p)
 	if n == 0 {
 		o.segments = append(o.segments, 0)
+		o.packetEndsOnPage = true
 		return nil
 	}
 	for n >= 255 {
 		if len(o.segments) == 255 {
-			if err := o.flush(0); err != nil {
+			if err := o.flushContinuing(); err != nil {
 				return err
 			}
 		}
@@ -91,15 +102,13 @@ func (o *Writer) WritePacket(p []byte) error {
 	// for the count. If the loop above filled the table, flush before the
 	// terminator rather than writing a 256th value the header cannot describe.
 	if len(o.segments) >= 255 {
-		if err := o.flush(0); err != nil {
+		if err := o.flushContinuing(); err != nil {
 			return err
 		}
 	}
 	o.segments = append(o.segments, byte(n))
 	o.body = append(o.body, p...)
-	if len(o.segments) >= 255 {
-		return o.flush(0)
-	}
+	o.packetEndsOnPage = true
 	return nil
 }
 
@@ -111,17 +120,34 @@ func (o *Writer) FlushEOS() error {
 	if len(o.segments) == 0 {
 		// An empty EOS page is legal and keeps a zero-length stream closable.
 		o.segments = append(o.segments, 0)
+		o.packetEndsOnPage = true
 	}
-	flags := byte(FlagEOS)
+	return o.flush(FlagEOS)
+}
+
+func (o *Writer) flushContinuing() error {
+	if len(o.segments) == 0 {
+		return nil
+	}
+	flags := byte(0)
+	if o.continuing {
+		flags |= FlagContinuation
+	}
 	if o.seq == 0 {
 		flags |= FlagBOS
 	}
-	if err := o.page(flags, o.granule, o.segments, o.body); err != nil {
+	granule := o.granule
+	if !o.packetEndsOnPage {
+		granule = noGranule
+	}
+	if err := o.page(flags, granule, o.segments, o.body); err != nil {
 		return err
 	}
 	o.seq++
 	o.segments = o.segments[:0]
 	o.body = o.body[:0]
+	o.continuing = true
+	o.packetEndsOnPage = false
 	return nil
 }
 
@@ -130,15 +156,24 @@ func (o *Writer) flush(extraFlags byte) error {
 		return nil
 	}
 	flags := extraFlags
+	if o.continuing {
+		flags |= FlagContinuation
+	}
 	if o.seq == 0 {
 		flags |= FlagBOS
 	}
-	if err := o.page(flags, o.granule, o.segments, o.body); err != nil {
+	granule := o.granule
+	if !o.packetEndsOnPage {
+		granule = noGranule
+	}
+	if err := o.page(flags, granule, o.segments, o.body); err != nil {
 		return err
 	}
 	o.seq++
 	o.segments = o.segments[:0]
 	o.body = o.body[:0]
+	o.continuing = false
+	o.packetEndsOnPage = false
 	return nil
 }
 

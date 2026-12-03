@@ -8,6 +8,8 @@ import android.window.OnBackInvokedDispatcher
 import androidx.activity.compose.BackHandler
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
@@ -61,8 +63,9 @@ actual fun PlayerBackHandler(enabled: Boolean, onBack: () -> Unit) {
     BackHandler(enabled = enabled, onBack = onBack)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val view = LocalView.current
+        val currentOnBack by rememberUpdatedState(onBack)
         DisposableEffect(view, enabled) {
-            val callback = if (enabled) OverlayBack.register(view, onBack) else null
+            val callback = if (enabled) OverlayBack.register(view) { currentOnBack() } else null
             onDispose { OverlayBack.unregister(view, callback) }
         }
     }

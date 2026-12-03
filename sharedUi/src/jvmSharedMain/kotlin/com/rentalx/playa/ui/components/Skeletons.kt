@@ -278,7 +278,7 @@ private fun RecentsHeaderSkeleton() {
 
 /** The compact carousel of square cards used by every shelf below the first. */
 @Composable
-fun ShelfSkeleton(index: Int = 0, cardWidth: Dp = SHELF_CARD_WIDTH, cardCorner: Dp = 12.dp) {
+fun ShelfSkeleton(index: Int = 0, cardWidth: Dp = SHELF_CARD_WIDTH, cardCorner: Dp = 16.dp) {
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeaderSkeleton(index = index)
         LazyRow(
@@ -343,11 +343,11 @@ fun ReplayCardRowSkeleton(modifier: Modifier = Modifier) {
     }
 }
 
-/** The signed-in library: saved collections, then the run of liked tracks. */
+/** The signed-in library: horizontal card shelves. */
 fun LazyListScope.librarySkeleton() {
-    item(key = "skeleton:library:shelf") { ShelfSkeleton() }
-    item(key = "skeleton:library:header") { SectionHeaderSkeleton(index = 1) }
-    songListSkeleton(count = 7, keyPrefix = "skeleton:library:song")
+    items(3, key = { "skeleton:library:shelf:$it" }) { index ->
+        ShelfSkeleton(index = index)
+    }
 }
 
 /** The Play / Shuffle pair, which only appears once there is something to play. */

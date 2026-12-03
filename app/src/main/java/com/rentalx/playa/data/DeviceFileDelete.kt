@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,6 +28,7 @@ object DeviceFileDelete {
     fun requestSender(context: Context, uri: Uri): IntentSender? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         if (uri.scheme != "content") return null
+        if (DocumentsContract.isDocumentUri(context, uri)) return null
         return runCatching {
             MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
         }.getOrNull()
@@ -37,10 +39,22 @@ object DeviceFileDelete {
         when (uri.scheme) {
             "file" -> {
                 val file = uri.path?.let(::File) ?: return@withContext false
-                !file.exists() || file.delete()
+                if (!file.exists()) return@withContext true
+                if (file.name == "playlist.m3u8" && file.parentFile?.parentFile?.name == "offline-hls") {
+                    file.parentFile?.deleteRecursively() == true
+                } else {
+                    file.delete()
+                }
             }
-            else -> runCatching { context.contentResolver.delete(uri, null, null) >= 0 }
-                .getOrDefault(false)
+            else -> runCatching {
+                if (DocumentsContract.isDocumentUri(context, uri)) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                        .getOrDefault(false) ||
+                        context.contentResolver.delete(uri, null, null) > 0
+                } else {
+                    context.contentResolver.delete(uri, null, null) > 0
+                }
+            }.getOrDefault(false)
         }
     }
 }

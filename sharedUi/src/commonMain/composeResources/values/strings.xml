@@ -283,4 +283,10 @@
     <string name="mix_view_one_bar">1 Bar</string>
     <string name="mix_view_seconds">%1$d sec</string>
     <string name="mix_view_bpm">%1$d bpm</string>
+    <string name="filter_all">All</string>
+    <string name="songs">Songs</string>
+    <string name="videos">Videos</string>
+    <string name="top_result">Top result</string>
+    <string name="artist">Artist</string>
+    <string name="album">Album</string>
 </resources>

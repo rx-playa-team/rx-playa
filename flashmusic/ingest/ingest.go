@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/rentalx-wifi/rx-playa/flashmusic/store"
@@ -178,7 +179,7 @@ func Walk(root string) ([]string, error) {
 			}
 			return nil
 		}
-		if audioExt[filepath.Ext(path)] {
+		if audioExt[strings.ToLower(filepath.Ext(path))] {
 			out = append(out, path)
 		}
 		return nil

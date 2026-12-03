@@ -2,14 +2,20 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rentalx-wifi/rx-playa/flashmusic/ingest"
@@ -31,6 +37,9 @@ type Server struct {
 	Log      *log.Logger
 	// ArtDir is where extracted covers are cached. Empty disables the endpoint.
 	ArtDir string
+
+	ffmpegPrefetchMu     sync.Mutex
+	ffmpegPrefetchCancel context.CancelFunc
 }
 
 // Handler returns the router.
@@ -211,6 +220,7 @@ func (s *Server) prefetch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobs := make([]prefetch.Job, 0, len(req.TrackIDs))
+	var ffmpegJobs []prefetch.Job
 	for _, id := range req.TrackIDs {
 		t, err := s.Store.Track(r.Context(), id)
 		if err != nil {
@@ -223,13 +233,19 @@ func (s *Server) prefetch(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		if master == "" {
+		if master == "" || isOpus(master) {
 			continue
 		}
-		jobs = append(jobs, prefetch.Job{Key: id, Master: master, Bitrate: bitrate})
+		job := prefetch.Job{Key: id, Master: master, Bitrate: bitrate}
+		if isFLAC(master) {
+			jobs = append(jobs, job)
+		} else if s.Opus[bitrate] != nil {
+			ffmpegJobs = append(ffmpegJobs, job)
+		}
 	}
 	s.Prefetch.Set(jobs)
-	writeJSON(w, http.StatusAccepted, map[string]any{"queued": len(jobs)})
+	s.setFFmpegPrefetch(ffmpegJobs)
+	writeJSON(w, http.StatusAccepted, map[string]any{"queued": len(jobs) + len(ffmpegJobs)})
 }
 
 // play records one listen, which is what ranks a track for pinning.
@@ -390,8 +406,19 @@ func (s *Server) serveLossless(w http.ResponseWriter, r *http.Request, path stri
 }
 
 func (s *Server) serveOpus(w http.ResponseWriter, r *http.Request, bitrate int, key, path string) {
+	if isOpus(path) {
+		cache.ServeFile(w, r, path)
+		return
+	}
+
 	if c := s.Opus[bitrate]; c != nil {
-		dst, err := c.Ensure(r.Context(), key, path)
+		var dst string
+		var err error
+		if isFLAC(path) {
+			dst, err = c.Ensure(r.Context(), key, path)
+		} else {
+			dst, err = s.ensureOpusFFmpeg(r.Context(), c, bitrate, key, path)
+		}
 		if err != nil {
 			if errors.Is(err, r.Context().Err()) {
 				return
@@ -404,6 +431,11 @@ func (s *Server) serveOpus(w http.ResponseWriter, r *http.Request, bitrate int, 
 		return
 	}
 
+	if !isFLAC(path) {
+		s.streamOpusFFmpeg(w, r, bitrate, key, path)
+		return
+	}
+
 	cfg := transcode.Default
 	cfg.Bitrate = bitrate
 	w.Header().Set("Content-Type", "audio/ogg")
@@ -412,6 +444,151 @@ func (s *Server) serveOpus(w http.ResponseWriter, r *http.Request, bitrate int, 
 		// Headers are already out; all that is left is a log line.
 		s.logf("transcode %s: %v", key, err)
 	}
+}
+
+func isFLAC(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".flac")
+}
+
+func isOpus(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".opus")
+}
+
+func (s *Server) setFFmpegPrefetch(jobs []prefetch.Job) {
+	s.ffmpegPrefetchMu.Lock()
+	if s.ffmpegPrefetchCancel != nil {
+		s.ffmpegPrefetchCancel()
+		s.ffmpegPrefetchCancel = nil
+	}
+	if len(jobs) == 0 {
+		s.ffmpegPrefetchMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.ffmpegPrefetchCancel = cancel
+	s.ffmpegPrefetchMu.Unlock()
+
+	go func() {
+		defer cancel()
+		for _, job := range jobs {
+			if ctx.Err() != nil {
+				return
+			}
+			c := s.Opus[job.Bitrate]
+			if c == nil {
+				continue
+			}
+			if _, err := s.ensureOpusFFmpeg(ctx, c, job.Bitrate, job.Key, job.Master); err != nil && !errors.Is(err, context.Canceled) {
+				s.logf("prefetch %s: %v", job.Key, err)
+			}
+		}
+	}()
+}
+
+func (s *Server) ensureOpusFFmpeg(ctx context.Context, c *cache.Cache, bitrate int, key, master string) (string, error) {
+	if !validCacheKey(key) {
+		return "", errors.New("api: bad cache key")
+	}
+	dst := c.Path(key)
+	cleanDir := filepath.Clean(c.Dir())
+	cleanDst := filepath.Clean(dst)
+	if rel, err := filepath.Rel(cleanDir, cleanDst); err != nil || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", errors.New("api: bad cache key")
+	}
+	if fi, err := os.Stat(dst); err == nil && fi.Size() > 0 {
+		if mi, err := os.Stat(master); err != nil || fi.ModTime().After(mi.ModTime()) {
+			return dst, nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", err
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(dst), ".enc-ffmpeg-*")
+	if err != nil {
+		return "", err
+	}
+	tmp := tmpFile.Name()
+	_ = tmpFile.Close()
+
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-v", "error", "-y", "-i", master,
+		"-vn", "-c:a", "libopus", "-b:a", strconv.Itoa(bitrate/1000)+"k",
+		"-f", "opus", tmp)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		_ = os.Remove(tmp)
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return "", fmt.Errorf("ffmpeg: %w: %s", err, msg)
+		}
+		return "", fmt.Errorf("ffmpeg: %w", err)
+	}
+	if fi, err := os.Stat(tmp); err != nil || fi.Size() == 0 {
+		_ = os.Remove(tmp)
+		return "", errors.New("ffmpeg: empty output")
+	}
+	_ = os.Chmod(tmp, 0o644)
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return dst, nil
+}
+
+func (s *Server) streamOpusFFmpeg(w http.ResponseWriter, r *http.Request, bitrate int, key, path string) {
+	cmd := exec.CommandContext(r.Context(), "ffmpeg",
+		"-v", "error", "-i", path,
+		"-vn", "-c:a", "libopus", "-b:a", strconv.Itoa(bitrate/1000)+"k",
+		"-f", "opus", "pipe:1")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		s.logf("ffmpeg pipe %s: %v", key, err)
+		http.Error(w, "could not prepare track", http.StatusInternalServerError)
+		return
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		s.logf("ffmpeg start %s: %v", key, err)
+		http.Error(w, "could not prepare track", http.StatusInternalServerError)
+		return
+	}
+	buf := make([]byte, 32*1024)
+	n, readErr := stdout.Read(buf)
+	if n == 0 {
+		_ = cmd.Wait()
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			return
+		}
+		s.logf("transcode %s: %v (%s)", key, readErr, strings.TrimSpace(stderr.String()))
+		http.Error(w, "could not prepare track", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "audio/ogg")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf[:n])
+	_, _ = io.Copy(w, stdout)
+	if err := cmd.Wait(); err != nil && !errors.Is(r.Context().Err(), context.Canceled) {
+		s.logf("transcode %s: %v (%s)", key, err, strings.TrimSpace(stderr.String()))
+	}
+}
+
+func validCacheKey(key string) bool {
+	if key == "" || filepath.IsAbs(key) {
+		return false
+	}
+	clean := filepath.Clean(filepath.FromSlash(key))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(key, func(r rune) bool {
+		return r == '/' || r == '\\' || r == filepath.Separator
+	}) {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) logf(format string, args ...any) {

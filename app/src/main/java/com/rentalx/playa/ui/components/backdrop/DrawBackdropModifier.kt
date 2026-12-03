@@ -16,18 +16,21 @@ import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
@@ -107,9 +110,10 @@ fun Modifier.drawBackdrop(
     // processes far fewer pixels. Pixel-sized effect parameters (blur radius, lens
     // refraction) must be pre-multiplied by the same factor by the caller; the blur
     // hides the upscaling. 1f keeps the original full resolution behavior.
-    backdropScale: Float = 1f
+    backdropScale: Float = 1f,
+    shapeKey: Any? = null
 ): Modifier {
-    val shapeProvider = ShapeProvider(shape)
+    val shapeProvider = ShapeProvider(shape, shapeKey)
     return this
         .then(
             if (layerBlock != null) {
@@ -193,6 +197,9 @@ private class DrawBackdropElement(
     }
 
     override fun update(node: DrawBackdropNode) {
+        if (node.backdrop != backdrop || node.effects != effects || node.backdropScale != backdropScale) {
+            node.invalidateBackdropCache()
+        }
         node.backdrop = backdrop
         node.shapeProvider = shapeProvider
         node.effects = effects
@@ -275,11 +282,11 @@ private class DrawBackdropNode(
         }
 
     private var graphicsLayer: GraphicsLayer? = null
+    private var bakedLayer: GraphicsLayer? = null
 
     private val layoutLayerBlock: GraphicsLayerScope.() -> Unit = {
         clip = true
         shape = shapeProvider.shape
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
     }
 
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
@@ -316,26 +323,75 @@ private class DrawBackdropNode(
         }
     }
 
+    private var hasRecordedBackdrop = false
+    private var hasBakedBackdrop = false
+    private var recordedBackdropSize = Size.Unspecified
+    private var recordedBackdropPadding = Float.NaN
+    private var recordedBackdropScale = Float.NaN
+    private var recordedBackdropPos = Offset.Unspecified
+    private var currentWindowPos = Offset.Unspecified
+
+    fun invalidateBackdropCache() {
+        hasRecordedBackdrop = false
+        hasBakedBackdrop = false
+    }
+
     private val drawBackdropLayer: DrawScope.() -> Unit = {
         val layer = graphicsLayer
         if (layer != null) {
             val padding = padding
             val scale = backdropScale
+            val isPaused = (backdrop as? LayerBackdrop)?.paused == true
+            val pos = currentWindowPos
+            val canReuse = isPaused &&
+                hasRecordedBackdrop &&
+                recordedBackdropSize == size &&
+                recordedBackdropPadding == padding &&
+                recordedBackdropScale == scale &&
+                recordedBackdropPos == pos
 
-            recordLayer(
-                this@DrawBackdropNode,
-                layer,
-                size = IntSize(
-                    ((size.width * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1),
-                    ((size.height * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1)
-                ),
-                block = recordBackdropBlock
-            )
+            if (!canReuse) {
+                recordLayer(
+                    this@DrawBackdropNode,
+                    layer,
+                    size = IntSize(
+                        ((size.width * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1),
+                        ((size.height * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1)
+                    ),
+                    block = recordBackdropBlock
+                )
+                hasRecordedBackdrop = true
+                hasBakedBackdrop = false
+                recordedBackdropSize = size
+                recordedBackdropPadding = padding
+                recordedBackdropScale = scale
+                recordedBackdropPos = pos
+            }
 
             layer.topLeft =
                 if (padding != 0f) IntOffset(-padding.toInt(), -padding.toInt())
                 else IntOffset.Zero
-            drawRecordedBackdrop()
+
+            val baked = bakedLayer
+            if (isPaused && baked != null) {
+                val targetSize = IntSize(
+                    size.width.toInt().coerceAtLeast(1),
+                    size.height.toInt().coerceAtLeast(1),
+                )
+                if (!hasBakedBackdrop || baked.size != targetSize) {
+                    recordLayer(
+                        this@DrawBackdropNode,
+                        baked,
+                        size = targetSize,
+                        block = drawRecordedBackdrop,
+                    )
+                    hasBakedBackdrop = true
+                }
+                drawLayer(baked)
+            } else {
+                hasBakedBackdrop = false
+                drawRecordedBackdrop()
+            }
         }
     }
 
@@ -347,10 +403,11 @@ private class DrawBackdropNode(
         val layer = graphicsLayer
         if (layer != null) {
             val scale = backdropScale
-            if (scale != 1f) {
-                // Vendored addition: stretch the low resolution layer back over the
-                // full surface; the blur in the effect chain masks the upscaling.
-                scale(1f / scale, pivot = Offset.Zero) {
+            if (scale != 1f && layer.size.width > 0 && layer.size.height > 0) {
+                // Match actual truncated integer pixel bounds so edge pixels never clamp/underfill.
+                val sx = size.width / layer.size.width.toFloat()
+                val sy = size.height / layer.size.height.toFloat()
+                scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) {
                     drawLayer(layer)
                 }
             } else {
@@ -380,7 +437,7 @@ private class DrawBackdropNode(
         drawContent()
         onDrawFront?.invoke(this)
 
-        exportedBackdrop?.graphicsLayer?.let { layer ->
+        exportedBackdrop?.takeUnless { it.paused }?.graphicsLayer?.let { layer ->
             recordLayer(this@DrawBackdropNode, layer) {
                 onDrawBehind?.invoke(this)
                 drawRecordedBackdrop()
@@ -392,6 +449,7 @@ private class DrawBackdropNode(
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
+            currentWindowPos = coordinates.positionInWindow()
             if (backdrop.isCoordinatesDependent) {
                 layoutCoordinates = coordinates
             } else {
@@ -421,20 +479,34 @@ private class DrawBackdropNode(
         effectScope.apply(effects)
         graphicsLayer?.renderEffect = effectScope.renderEffect
         padding = effectScope.padding
+        hasBakedBackdrop = false
     }
 
     override fun onAttach() {
+        hasRecordedBackdrop = false
+        hasBakedBackdrop = false
+        currentWindowPos = Offset.Unspecified
         val graphicsContext = requireGraphicsContext()
         graphicsLayer = graphicsContext.createGraphicsLayer()
+        bakedLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
 
         observeEffects()
     }
 
     override fun onDetach() {
+        hasRecordedBackdrop = false
+        hasBakedBackdrop = false
+        currentWindowPos = Offset.Unspecified
         val graphicsContext = requireGraphicsContext()
         graphicsLayer?.let { layer ->
             graphicsContext.releaseGraphicsLayer(layer)
             graphicsLayer = null
+        }
+        bakedLayer?.let { layer ->
+            graphicsContext.releaseGraphicsLayer(layer)
+            bakedLayer = null
         }
 
         effectScope.reset()

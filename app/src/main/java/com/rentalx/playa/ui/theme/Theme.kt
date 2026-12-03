@@ -44,7 +44,7 @@ private val DarkColors = darkColorScheme(
     onBackground = Color.White,
     surface = Color(0xFF0D0D0F),
     onSurface = Color.White,
-    surfaceVariant = Color(0xFF1C1C1E),
+    surfaceVariant = Color(0xFF141416),
     onSurfaceVariant = Color(0xFF8E8E93),
     outline = Color(0xFF2C2C2E),
 )
@@ -242,16 +242,16 @@ enum class AppAccent(val key: String, val display: String, val color: Color) {
     }
 }
 
-private fun ColorScheme.withAccent(accent: AppAccent): ColorScheme {
-    if (accent == AppAccent.DEFAULT) return this
-    val ink = accent.color.contrasting()
+private fun ColorScheme.withAccentColor(accentColor: Color?): ColorScheme {
+    if (accentColor == null || accentColor == Color.Unspecified) return this
+    val ink = accentColor.contrasting()
     return copy(
-        primary = accent.color,
+        primary = accentColor,
         onPrimary = ink,
-        primaryContainer = accent.color.copy(alpha = 0.22f),
+        primaryContainer = accentColor.copy(alpha = 0.22f),
         onPrimaryContainer = onBackground,
-        secondary = accent.color,
-        tertiary = accent.color,
+        secondary = accentColor,
+        tertiary = accentColor,
     )
 }
 
@@ -348,35 +348,29 @@ fun PlayaTheme(
     customAccent: Color? = null,
     content: @Composable () -> Unit,
 ) {
-    val material3 = style == UiStyle.MATERIAL3
     val context = LocalContext.current
-    val palette = when {
-        !material3 -> if (darkTheme) DarkColors.withAccent(accent) else LightColors.withAccent(accent)
-        materialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        else -> pixelScheme(
-            dark = darkTheme,
-            // A preset, a custom colour, or nothing at all — and nothing at all
-            // is monochrome. Material 3 with wallpaper colours off used to be
-            // Pixel Music's violet whatever the listener had chosen, which is
-            // the "всё фиолетовое" in the reports.
-            accent = customAccent
-                ?: accent.color.takeIf { accent != AppAccent.DEFAULT },
-        )
+    val dynamicAccent = if (materialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).primary
+    } else {
+        null
     }
+    val chosenAccent = dynamicAccent
+        ?: customAccent
+        ?: accent.color.takeIf { accent != AppAccent.DEFAULT }
+    val palette = (if (darkTheme) DarkColors else LightColors).withAccentColor(chosenAccent)
     CompositionLocalProvider(
         LocalNothingStyleEnabled provides false,
-        com.rentalx.playa.ui.components.LocalLiquidGlassEnabled provides (liquidGlass && !material3),
-        LocalMaterial3StyleEnabled provides material3,
+        com.rentalx.playa.ui.components.LocalLiquidGlassEnabled provides liquidGlass,
+        LocalMaterial3StyleEnabled provides false,
     ) {
         MaterialTheme(
             colorScheme = palette,
-            typography = when {
-                material3 -> PixelTypography
-                font == AppFont.DEFAULT -> PlayaTypography
-                else -> LegacyTypography
+            typography = when (font) {
+                AppFont.DEFAULT -> PlayaTypography
+                AppFont.SYSTEM -> PlayaTypography.withFamily(FontFamily.Default)
+                AppFont.LEGACY -> LegacyTypography
             },
-            shapes = if (material3) PixelShapes else DefaultShapes,
+            shapes = DefaultShapes,
         ) {
             // MaterialTheme provides no content colour of its own, and the app's
             // root is a Box that paints a background rather than a Surface, so

@@ -3,6 +3,7 @@ package com.rentalx.playa.data.personalization
 import android.content.Context
 import android.content.SharedPreferences
 import com.rentalx.playa.data.model.Song
+import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.playback.PersonalWavePlanner
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -50,6 +51,7 @@ internal object WaveMemory {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var prefs: SharedPreferences? = null
+    private var active = false
     private val entries = ArrayList<Entry>()
 
     @Synchronized
@@ -57,6 +59,7 @@ internal object WaveMemory {
         if (prefs != null) return
         val store = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = store
+        active = true
         entries.clear()
         val restored = runCatching {
             json.decodeFromString(ListSerializer(Entry.serializer()), store.getString(KEY_DATA, null) ?: "[]")
@@ -64,29 +67,59 @@ internal object WaveMemory {
         entries.addAll(restored)
     }
 
-    /** Everything still in its cooldown, for the planner's rule 11. */
+    @Synchronized
+    internal fun resetForTest() {
+        prefs = null
+        active = true
+        entries.clear()
+    }
+
+    /** Everything still in its cooldown and within the active track-count window, for rule 11. */
     @Synchronized
     fun recentlyServed(nowMs: Long = System.currentTimeMillis()): Served {
-        if (prefs == null) return Served(emptySet(), emptySet())
+        val window = runCatching { AppSettings.waveDedupCount.value }
+            .getOrDefault(AppSettings.DEFAULT_WAVE_DEDUP_COUNT)
+        return recentlyServedWindow(window, nowMs)
+    }
+
+    /**
+     * Last [limit] tracks served or played in RX Wave within [COOLDOWN_MS].
+     *
+     * Entries are maintained oldest-to-newest so taking the tail gives exact
+     * positional deduplication across restarts and source switches.
+     */
+    @Synchronized
+    fun recentlyServedWindow(
+        limit: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Served {
+        if (!active || limit <= 0) return Served(emptySet(), emptySet())
         prune(nowMs)
-        val ids = HashSet<String>(entries.size)
-        val recordings = HashSet<PersonalWavePlanner.RecordingKey>(entries.size)
-        entries.forEach {
+        val tail = if (entries.size > limit) entries.subList(entries.size - limit, entries.size) else entries
+        val ids = HashSet<String>(tail.size)
+        val recordings = HashSet<PersonalWavePlanner.RecordingKey>(tail.size)
+        tail.forEach {
             ids += it.id
             recordings += PersonalWavePlanner.RecordingKey(it.titleKey, it.seconds, it.artistKey)
         }
         return Served(ids, recordings)
     }
 
-    /** Records one station, so the next press can leave these tracks out. */
+    /** Records one station or played wave track at the tail of the window. */
     @Synchronized
     fun remember(songs: List<Song>, nowMs: Long = System.currentTimeMillis()) {
-        if (prefs == null || songs.isEmpty()) return
+        if (!active || songs.isEmpty()) return
         prune(nowMs)
-        val known = entries.mapTo(HashSet()) { it.id }
         songs.forEach { song ->
-            if (song.videoId.isBlank() || !known.add(song.videoId)) return@forEach
+            if (song.videoId.isBlank()) return@forEach
             val key = PersonalWavePlanner.recordingKey(song)
+            // Move existing id or master to the tail so recency order reflects the latest play/serve.
+            entries.removeAll { existing ->
+                existing.id == song.videoId ||
+                    (existing.titleKey == key.title &&
+                        existing.seconds == key.seconds &&
+                        existing.artistKey == key.artist)
+            }
             entries += Entry(song.videoId, key.title, key.seconds, nowMs, key.artist)
         }
         while (entries.size > MAX_ENTRIES) entries.removeAt(0)

@@ -924,7 +924,7 @@ fun NowPlayingScreen(
     // The bar interpolates between the player's position samples, so it slides
     // at the rate of the music instead of stepping a few times a second. A drag
     // still overrides it — see [PlayerScrub.shown].
-    val smoothFraction = rememberSmoothFraction(position.positionMs, isPlaying, durationMs)
+    val smoothFraction = rememberSmoothFraction(position, isPlaying, durationMs)
     // Read by the scrubber itself — see [PlayerScrubber.shown].
     val shown: () -> Float = { scrub.shown(smoothFraction()) }
     // Back restarts the track rather than stepping back once it is a few
@@ -1030,7 +1030,7 @@ fun NowPlayingScreen(
     // the kind of half-state this file works hard to avoid.
     val userLyrics = PlayerPlatform.host.rememberUserLyrics(song)
     val preferUserLyrics by PlayerSettings.lyricsPreferUser.collectAsStateWithLifecycle()
-    val ownLyricsShown = preferUserLyrics && userLyrics.isNotEmpty()
+    val ownLyricsShown = userLyrics.isNotEmpty() && (preferUserLyrics || lyrics.isNullOrEmpty())
     val shownLyrics: List<LyricLine>? = if (ownLyricsShown) userLyrics else lyrics
     // Not asked for while there is something to read in front of it: what these
     // lines came from is not a question, and there is no source to answer it.
@@ -1060,8 +1060,9 @@ fun NowPlayingScreen(
     val currentLyricsOffsetOpen by rememberUpdatedState(lyricsOffsetOpen)
     val overlayOpen = remember {
         derivedStateOf {
-            currentMenuOpen() || showAudioPipeline || showCast || showAudioOutput || showVideoQuality ||
-                showLyricsProviders || showListenTogetherMembers || lyricsShare != null || currentLyricsOffsetOpen
+            currentMenuOpen() || showAudioPipeline || showCast || showAudioOutput || showSpeed ||
+                showVideoQuality || showLyricsProviders || showListenTogetherMembers ||
+                lyricsShare != null || currentLyricsOffsetOpen
         }
     }
     val lyricsShareEnabled = lyricsShareAvailable
@@ -1608,8 +1609,9 @@ fun NowPlayingScreen(
             onOpenListenTogetherMembers = openListenTogetherMembers,
             onOpenSpeed = { showSpeed = true },
         )
-        // Keep the current output caption visible in every state.
-        Spacer(Modifier.height(18.dp))
+        // Keep the current output caption visible in every state, cleanly below
+        // the speed chip slot inside [PlayerActionRow].
+        Spacer(Modifier.height(4.dp))
         Box(
             modifier = Modifier.fillMaxWidth().height(20.dp),
             contentAlignment = Alignment.TopCenter,
@@ -1639,7 +1641,6 @@ fun NowPlayingScreen(
                 onDismiss = { showAudioOutput = false },
                 onOpenPipeline = { showAudioPipeline = true },
                 onOpenCast = { showCast = true },
-                onOpenSpeed = { showSpeed = true },
             )
         }
         if (showSpeed) {
@@ -1763,7 +1764,13 @@ fun NowPlayingScreen(
             1f
         } else {
             val open = dock.openFraction()
-            if (dockFrame.anchor != null && dock.hasMiniArt()) open else 1f
+            when {
+                dockFrame.anchor != null && dock.hasMiniArt() -> open
+                // Preserve mid-flight docked fraction on frame 1 before layout sets anchor
+                // so CanvasArtworkPlayer does not toggle unpaused -> paused between frame 1 and 2.
+                open < 1f && dock.hasMiniArt() -> open
+                else -> 1f
+            }
         }
     }
     val docking: () -> Boolean = { dockT() < 1f }
@@ -2292,6 +2299,30 @@ fun NowPlayingScreen(
                 )
             }
         } else {
+            val playerSubviewOpen = lyricsOpen || queueOpen || lyricsOffsetOpen ||
+                showAudioPipeline || showCast || showAudioOutput || showSpeed || showVideoQuality ||
+                showLyricsProviders || showListenTogetherMembers || lyricsShare != null
+            val targetTopGradientAlpha = if (playerSubviewOpen) {
+                maxOf(artworkStatusScrimAlpha, SUBVIEW_STATUS_SCRIM_MIN_ALPHA)
+            } else {
+                artworkStatusScrimAlpha
+            }
+            val animatedTopGradientAlpha by animateFloatAsState(
+                targetValue = targetTopGradientAlpha,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                label = "topGradientAlpha",
+            )
+            val topScrimBrush = remember {
+                val steps = 8
+                Brush.verticalGradient(
+                    List(steps) { index ->
+                        val progress = index / (steps - 1).toFloat()
+                        val factor = (1f - progress).toDouble().pow(1.5).toFloat()
+                        Color.Black.copy(alpha = factor)
+                    },
+                )
+            }
+            Box(Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2431,32 +2462,9 @@ fun NowPlayingScreen(
                     }
                 }
 
-                // This transparent top gradient is always present while the modal
-                // player owns the system bar. Its opacity follows the actual top-band
-                // artwork, rather than changing the status-bar glyph colour per cover.
-                // A subview replaces that hero with the blurred artwork backdrop, so it gets
-                // only a modest floor rather than an opaque status-bar surface.
-                val playerSubviewOpen = lyricsOpen || queueOpen || lyricsOffsetOpen ||
-                    showAudioPipeline || showCast || showAudioOutput || showVideoQuality || showLyricsProviders ||
-                    lyricsShare != null
-                val topGradientAlpha = if (playerSubviewOpen) {
-                    maxOf(artworkStatusScrimAlpha, SUBVIEW_STATUS_SCRIM_MIN_ALPHA)
-                } else {
-                    artworkStatusScrimAlpha
-                }
-
-                val steps = 8
-                val gradientColors = remember(topGradientAlpha) {
-                    List(steps) { index ->
-                        val progress = index / (steps - 1).toFloat()
-                        val factor = (1f - progress).toDouble().pow(1.5).toFloat()
-                        Color.Black.copy(alpha = topGradientAlpha * factor)
-                    }
-                }
-                val topScrimBrush = remember(gradientColors) {
-                    Brush.verticalGradient(gradientColors)
-                }
-                // Painted by the handle strip rather than laid out here — see there.
+                // Top gradient scrim and handle/origin caption are drawn in a sibling
+                // overlay above dockHost so the flying sleeve portal never clips or
+                // snaps them on open/close/predictive-back.
 
                 // Spotify Canvas keeps its pixels sharp across the whole phone. Pure
                 // glass blur belongs only under the temporary lower control deck,
@@ -2567,75 +2575,13 @@ fun NowPlayingScreen(
                         .then(skipSwipeGesture),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // The only strip that passes drags through to the sheet, so the
-                    // player closes from the handle and the space around it — not from
-                    // a stray downward swipe on the artwork or the controls.
-                    //
-                    // Drawn above the column under it, and the status-bar scrim with
-                    // it: the full-bleed sleeve lives in that column and runs up behind
-                    // both, and the handle, the caption and the scrim all belong on
-                    // top of the artwork. The scrim reaches up past the strip's own
-                    // top to the screen's, the band it always covered.
-                    Box(
+                    // Reserve the exact strip height in layout; the actual handle,
+                    // vignette, and origin caption sit in the overlay above dockHost.
+                    Spacer(
                         modifier = Modifier
-                            .zIndex(1f)
                             .fillMaxWidth()
-                            .height(topStrip)
-                            .drawBehind {
-                                // Translated rather than offset: the gradient is laid
-                                // out from the canvas origin, not from the rect's.
-                                val above = statusBarTop.toPx()
-                                translate(top = -above) {
-                                    drawRect(
-                                        brush = topScrimBrush,
-                                        size = Size(size.width, size.height + above),
-                                    )
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        // While the origin caption is present the handle belongs at
-                        // the top of the strip. As lyrics or the queue replace the
-                        // album-cover player, it glides into the now-empty strip's
-                        // vertical centre alongside the caption's fade.
-                        Box(
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .offset {
-                                    IntOffset(
-                                        x = 0,
-                                        y = lerp(
-                                            6.dp,
-                                            (topStrip - 5.dp).coerceAtLeast(0.dp) / 2,
-                                            p(),
-                                        ).roundToPx(),
-                                    )
-                                }
-                                .width(38.dp)
-                                .height(5.dp)
-                                .graphicsLayer { alpha = spotifyChromeAlpha }
-                                .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(LocalPlayerTint.current.copy(alpha = 0.70f)),
-                        )
-                        // [p] is the shared album-to-panel transition. Keeping this in
-                        // composition until its final frame gives the caption a real
-                        // fade on both entry and exit, but removes its click target
-                        // entirely once lyrics or the queue owns the player.
-                        if (!hideSongStatus) {
-                            WhileShown({ !collapseAlmostDone }) {
-                                PlaybackOriginCaption(
-                                    text = playbackOriginText(song, playedBy),
-                                    onClick = openPlaybackOrigin,
-                                    textAlign = TextAlign.Center,
-                                    contentPadding = PaddingValues(start = PLAYER_GUTTER, end = PLAYER_GUTTER, bottom = 1.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .graphicsLayer { alpha = (1f - p()) * spotifyChromeAlpha },
-                                )
-                            }
-                        }
-                    }
+                            .height(topStrip),
+                    )
 
                     Column(
                         modifier = Modifier
@@ -4045,6 +3991,67 @@ fun NowPlayingScreen(
                     }
                     }
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(stableStatusBarInsets())
+                    .fillMaxWidth()
+                    .height(topStrip)
+                    .graphicsLayer {
+                        alpha = FastOutSlowInEasing.transform(
+                            ((dockT() - 0.30f) / 0.70f).coerceIn(0f, 1f),
+                        )
+                    }
+                    .drawBehind {
+                        val scrimAlpha = (animatedTopGradientAlpha * spotifyChromeAlpha).coerceIn(0f, 1f)
+                        if (scrimAlpha > 0.001f) {
+                            val above = statusBarTop.toPx()
+                            translate(top = -above) {
+                                drawRect(
+                                    brush = topScrimBrush,
+                                    alpha = scrimAlpha,
+                                    size = Size(size.width, size.height + above),
+                                )
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .offset {
+                            IntOffset(
+                                x = 0,
+                                y = lerp(
+                                    6.dp,
+                                    (topStrip - 5.dp).coerceAtLeast(0.dp) / 2,
+                                    p(),
+                                ).roundToPx(),
+                            )
+                        }
+                        .width(38.dp)
+                        .height(5.dp)
+                        .graphicsLayer { alpha = spotifyChromeAlpha }
+                        .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(LocalPlayerTint.current.copy(alpha = 0.70f)),
+                )
+                if (!hideSongStatus) {
+                    WhileShown({ !collapseAlmostDone }) {
+                        PlaybackOriginCaption(
+                            text = playbackOriginText(song, playedBy),
+                            onClick = openPlaybackOrigin,
+                            textAlign = TextAlign.Center,
+                            contentPadding = PaddingValues(start = PLAYER_GUTTER, end = PLAYER_GUTTER, bottom = 1.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .graphicsLayer { alpha = (1f - p()) * spotifyChromeAlpha },
+                        )
+                    }
+                }
+            }
             }
         }
     }

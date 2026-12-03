@@ -15,22 +15,30 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.rentalx.playa.R
 import com.rentalx.playa.data.model.LikeStatus
 import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.data.model.playingRowMatcher
+import com.rentalx.playa.ui.components.PAGE_GUTTER
 import com.rentalx.playa.ui.components.SongRow
 import com.rentalx.playa.ui.icons.PlayaIcons
 import com.rentalx.playa.ui.theme.LocalNothingStyleEnabled
@@ -107,48 +115,48 @@ fun FavoritesScreen(
         item(key = "favorites-header") {
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .padding(horizontal = PAGE_GUTTER, vertical = 10.dp)
                     .fillMaxWidth()
-                    .clip(if (nothing) NothingPanelShape else RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .nothingPanelChrome(nothing)
                     .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
-                Text(
-                    text = if (nothing) {
-                        "${stringResource(R.string.auto_liked).uppercase()} // 01"
-                    } else {
-                        stringResource(R.string.auto_liked)
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.height(6.dp))
                 Text(
                     text = stringResource(R.string.auto_liked),
                     style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = songs.size.toString().padStart(2, '0'),
-                    style = MaterialTheme.typography.headlineMedium,
+                    text = pluralStringResource(R.plurals.track_count_plural, songs.size, songs.size),
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (songs.isNotEmpty()) {
                     Row(
-                        modifier = Modifier.padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        TextButton(onClick = { onSongClick(songs, 0) }) {
-                            Text(stringResource(R.string.play))
+                        FilledTonalButton(
+                            onClick = { onSongClick(songs, 0) },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.play), maxLines = 1)
                         }
-                        TextButton(
+                        FilledTonalButton(
                             onClick = {
                                 val shuffled = songs.shuffled()
                                 onSongClick(shuffled, 0)
                             },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         ) {
-                            Text(stringResource(R.string.shuffle))
+                            Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.shuffle), maxLines = 1)
                         }
                     }
                     if (onDownloadAll != null) {
@@ -173,12 +181,14 @@ fun FavoritesScreen(
                             stringResource(R.string.auto_empty_liked_title),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
                             stringResource(R.string.auto_empty_liked_subtitle),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -198,7 +208,7 @@ fun FavoritesScreen(
                     // brought back with the download button above.
                     modifier = Modifier.alpha(if (offline && song.videoId !in saved) 0.45f else 1f),
                     trailing = {
-                        IconButton(onClick = { onToggleLike(song) }, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { onToggleLike(song) }, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 PlayaIcons.StarFilled,
                                 contentDescription = stringResource(R.string.remove_from_liked),
@@ -345,7 +355,7 @@ private fun FavoriteDownloadBlock(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    PlayaIcons.StarFilled,
+                    Icons.Rounded.DownloadDone,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp),

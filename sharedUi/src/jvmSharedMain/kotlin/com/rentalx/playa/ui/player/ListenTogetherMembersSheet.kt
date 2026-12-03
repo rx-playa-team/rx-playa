@@ -196,6 +196,7 @@ private fun ManageRow(code: String?, onClick: () -> Unit) {
                 )
             }
         }
+        Spacer(Modifier.width(12.dp))
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,

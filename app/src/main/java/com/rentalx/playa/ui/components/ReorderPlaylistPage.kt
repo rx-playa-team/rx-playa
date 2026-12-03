@@ -1,7 +1,18 @@
 package com.rentalx.playa.ui.components
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
@@ -105,7 +116,28 @@ fun ReorderPlaylistPage(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
 ) {
-    BackHandler(onBack = onClose)
+    val backProgress = remember { Animatable(0f) }
+    var backDirection by remember { mutableFloatStateOf(1f) }
+    val backScope = rememberCoroutineScope()
+    var backCancelJob by remember { mutableStateOf<Job?>(null) }
+    PredictiveBackHandler(enabled = true) { progress ->
+        backCancelJob?.cancel()
+        try {
+            progress.collect { info ->
+                backDirection = if (info.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                backProgress.snapTo(info.progress)
+            }
+        } catch (cancelled: CancellationException) {
+            backCancelJob = backScope.launch {
+                backProgress.animateTo(
+                    0f,
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 480f),
+                )
+            }
+            throw cancelled
+        }
+        onClose()
+    }
     val original = remember(entries) { (entries as? UiState.Success)?.data.orEmpty().asReorderEntries() }
     val order = remember(original) { mutableStateListOf<ReorderEntry>().apply { addAll(original) } }
     // By the row's own key, not by setVideoId: a playlist imported from a file,
@@ -113,7 +145,24 @@ fun ReorderPlaylistPage(
     // compared equal and Save stayed dead through any amount of dragging.
     val changed = order.map { it.key } != original.map { it.key }
 
-    Column(modifier.fillMaxSize().padding(top = topBarContentPadding())) {
+    Column(
+        modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = backProgress.value
+                if (p > 0.001f) {
+                    val eased = FastOutSlowInEasing.transform(p.coerceIn(0f, 1f))
+                    transformOrigin = TransformOrigin(if (backDirection > 0f) 0.88f else 0.12f, 0.5f)
+                    val shrink = 1f - 0.08f * eased
+                    scaleX = shrink
+                    scaleY = shrink
+                    translationX = size.width * 0.08f * eased * backDirection
+                    shape = RoundedCornerShape((28f * eased).dp)
+                    clip = true
+                }
+            }
+            .padding(top = topBarContentPadding()),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

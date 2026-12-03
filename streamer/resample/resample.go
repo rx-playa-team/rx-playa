@@ -120,7 +120,27 @@ func (s *Stream) Process(in []float32) ([]float32, error) {
 }
 
 // Flush drains the filter delay with silence and returns the remaining frames.
-func (s *Stream) Flush() ([]float32, error) { return s.run(nil) }
+func (s *Stream) Flush() ([]float32, error) {
+	const chunkFrames = 512
+	chunkSamples := chunkFrames * s.ch
+	if cap(s.tmp) < chunkSamples {
+		s.tmp = make([]float32, chunkSamples)
+	}
+	var drained []float32
+	for {
+		buf := s.tmp[:chunkSamples]
+		n := C.proc(s.h, nil, 0, (*C.float)(unsafe.Pointer(&buf[0])), C.size_t(chunkFrames))
+		runtime.KeepAlive(buf)
+		if n < 0 {
+			return nil, errors.New("resample: soxr_process failed")
+		}
+		if n == 0 {
+			break
+		}
+		drained = append(drained, buf[:int(n)*s.ch]...)
+	}
+	return drained, nil
+}
 
 func (s *Stream) run(in []float32) ([]float32, error) {
 	iFrames := len(in) / s.ch

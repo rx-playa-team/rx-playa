@@ -530,10 +530,11 @@ internal fun GlassSelectionPill(
             fillColor.copy(alpha = fillColor.alpha * (1f - motion.material))
         }
     }
+    val rememberedShape = remember(shape) { { shape } }
     Box(
         modifier.drawBackdrop(
             backdrop = backdrop,
-            shape = { shape },
+            shape = rememberedShape,
             effects = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     lens(
@@ -551,6 +552,7 @@ internal fun GlassSelectionPill(
                 val alpha = motion.material * rimOf(motion.glassPresence)
                 if (alpha > 0f) PILL_SHADOW.copy(alpha = alpha) else null
             },
+            shapeKey = shape,
         ),
     )
 }

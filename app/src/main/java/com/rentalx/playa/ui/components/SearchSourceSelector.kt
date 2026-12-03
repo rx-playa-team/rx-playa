@@ -1,8 +1,10 @@
 package com.rentalx.playa.ui.components
 
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -11,14 +13,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.border
-import androidx.compose.runtime.getValue
-import androidx.compose.animation.animateColorAsState
-import com.rentalx.playa.ui.theme.LocalNothingStyleEnabled
-import com.rentalx.playa.ui.theme.NothingCompactShape
-import com.rentalx.playa.ui.theme.NothingRed
 
 /** Spotify-style horizontally scrolling source chips for the search page. */
 @Composable
@@ -28,10 +26,10 @@ fun SearchSourceSelector(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val nothing = LocalNothingStyleEnabled.current
+    val pillShape = RoundedCornerShape(50)
     LazyRow(
         modifier = modifier,
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         itemsIndexed(options) { index, label ->
@@ -42,25 +40,23 @@ fun SearchSourceSelector(
                 label = "searchSourceColor",
             )
             Surface(
-                shape = if (nothing) NothingCompactShape else RoundedCornerShape(50),
+                onClick = { onSelect(index) },
+                shape = pillShape,
                 color = color,
                 contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .then(
-                        if (nothing) Modifier.border(
-                            1.dp,
-                            if (selected) NothingRed else MaterialTheme.colorScheme.outlineVariant,
-                            NothingCompactShape,
-                        ) else Modifier,
-                    )
-                    .clickable { onSelect(index) },
+                modifier = Modifier.heightIn(min = 44.dp),
             ) {
-                Text(
-                    text = if (nothing) "${(index + 1).toString().padStart(2, '0')}  ${label.uppercase()}" else label,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

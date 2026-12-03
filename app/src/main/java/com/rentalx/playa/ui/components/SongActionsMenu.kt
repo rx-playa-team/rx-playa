@@ -113,6 +113,7 @@ fun SongActionsMenu(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onStartRadio: () -> Unit,
+    onStartWave: (() -> Unit)? = null,
     onDownload: () -> Unit,
     /**
      * Copies this track to the WebDAV server. Null hides the row — the caller
@@ -332,6 +333,14 @@ fun SongActionsMenu(
             accent = palette.accent,
             onClick = onStartRadio,
         )
+        onStartWave?.let { launchWave ->
+            ActionRow(
+                icon = SfIcons.Waves,
+                label = stringResource(R.string.start_track_wave),
+                accent = palette.accent,
+                onClick = launchWave,
+            )
+        }
         ActionRow(
             icon = SfIcons.PlayNext,
             label = stringResource(R.string.play_next),

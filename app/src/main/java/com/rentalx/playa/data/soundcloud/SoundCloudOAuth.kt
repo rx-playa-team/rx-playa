@@ -50,6 +50,8 @@ class SoundCloudNotConfiguredException : IOException(
     "SoundCloud sign-in needs an official API application configured on the RX Playa backend.",
 )
 
+private class SoundCloudOAuthRejectedException(message: String) : IOException(message)
+
 /** Official OAuth 2.1 + PKCE session. The SoundCloud client secret never enters the APK. */
 object SoundCloudOAuth {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -122,11 +124,15 @@ object SoundCloudOAuth {
         return refreshLock.withLock {
             val latest = store.soundCloudAccessToken ?: return@withLock null
             if (store.soundCloudTokenExpiresAtMs > System.currentTimeMillis() + TOKEN_SKEW_MS) return@withLock latest
-            val refresh = store.soundCloudRefreshToken ?: return@withLock null
-            runCatching {
+            val refresh = store.soundCloudRefreshToken?.takeIf { it.isNotBlank() } ?: return@withLock null
+            try {
                 brokerToken("refresh", SoundCloudTokenRequest(refreshToken = refresh)).also(::save).access_token
-            }.getOrElse {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SoundCloudOAuthRejectedException) {
                 AppSettings.clearSoundCloudAccount()
+                null
+            } catch (_: Exception) {
                 null
             }
         }
@@ -134,11 +140,16 @@ object SoundCloudOAuth {
 
     /** Forces one refresh after an API 401 even when the local clock says the token is fresh. */
     internal suspend fun refreshAccessToken(): String? = refreshLock.withLock {
-        val refresh = PlayaApplication.authStore.soundCloudRefreshToken ?: return@withLock null
-        return@withLock runCatching {
+        val refresh = PlayaApplication.authStore.soundCloudRefreshToken?.takeIf { it.isNotBlank() }
+            ?: return@withLock null
+        return@withLock try {
             brokerToken("refresh", SoundCloudTokenRequest(refreshToken = refresh)).also(::save).access_token
-        }.getOrElse {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SoundCloudOAuthRejectedException) {
             AppSettings.clearSoundCloudAccount()
+            null
+        } catch (_: Exception) {
             null
         }
     }
@@ -183,6 +194,7 @@ object SoundCloudOAuth {
             SoundCloudAccountApi.me()
             true
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             if (error is IOException && error.message.orEmpty().contains("401")) {
                 AppSettings.clearSoundCloudAccount()
             }
@@ -221,14 +233,22 @@ object SoundCloudOAuth {
                 .toRequestBody(JSON_MEDIA_TYPE)
             val request = Request.Builder().url(brokerUrl(action)).post(payload).build()
             client.newCall(request).execute().use { response ->
+                val rawBody = runCatching { response.body.string() }.getOrDefault("")
                 if (!response.isSuccessful) {
-                    throw IOException(if (response.code == 503) {
+                    val message = if (response.code == 503) {
                         "SoundCloud sign-in is not configured on the RX Playa backend"
                     } else {
                         "SoundCloud authorization failed (${response.code})"
-                    })
+                    }
+                    if (response.code in AUTH_REJECT_CODES ||
+                        rawBody.contains("invalid_grant", ignoreCase = true) ||
+                        rawBody.contains("invalid_client", ignoreCase = true)
+                    ) {
+                        throw SoundCloudOAuthRejectedException(message)
+                    }
+                    throw IOException(message)
                 }
-                json.decodeFromString<SoundCloudTokenResponse>(response.body.string())
+                json.decodeFromString<SoundCloudTokenResponse>(rawBody)
             }
         }
 
@@ -260,5 +280,6 @@ object SoundCloudOAuth {
 
     /** How long a pasted token is trusted; SoundCloud's own tokens do not expire. */
     private const val DIRECT_TOKEN_MS = 365L * 24L * 60L * 60L * 1_000L
+    private val AUTH_REJECT_CODES = setOf(400, 401, 403)
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 }

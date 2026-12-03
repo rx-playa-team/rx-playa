@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func main() {
 	lib := flag.String("library", envOr("STREAM_LIBRARY", ""), "directory of FLAC files")
 	bitrate := flag.Int("bitrate", envInt("STREAM_BITRATE", 256000), "Opus bitrate, bits per second")
 	complexity := flag.Int("complexity", envInt("STREAM_COMPLEXITY", transcode.Default.Complexity), "libopus complexity, 0-10")
-	frameMs := flag.Int("frame-ms", envInt("STREAM_FRAMEMS", 20), "Opus packet length in ms: 2, 5, 10, 20, 40 or 60")
+	frameMs := flag.Int("frame-ms", envInt("STREAM_FRAMEMS", 20), "Opus packet length in ms: 5, 10, 20, 40 or 60")
 	resampleQ := flag.Int("resample", envInt("STREAM_RESAMPLE", int(transcode.Default.ResampleQuality)), "soxr recipe: 0 QQ, 1 LQ, 2 MQ, 4 HQ, 6 VHQ")
 	opusDir := flag.String("opus", envOr("STREAM_OPUS", ""), "where encoded Opus is cached; empty transcodes on every request")
 	opusMax := flag.Int64("opus-max", envInt64("STREAM_OPUS_MAX", 20<<30), "Opus cache size limit in bytes, 0 to keep everything")
@@ -256,7 +257,8 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 	var start uint64
 	if v := r.URL.Query().Get("t"); v != "" {
 		sec, err := strconv.ParseFloat(v, 64)
-		if err != nil || sec < 0 {
+		if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 ||
+			(in.SampleRate > 0 && sec >= float64(math.MaxUint64)/float64(in.SampleRate)) {
 			http.Error(w, "bad t", http.StatusBadRequest)
 			return
 		}

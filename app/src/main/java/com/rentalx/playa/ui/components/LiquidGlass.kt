@@ -21,7 +21,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,8 +35,8 @@ import com.rentalx.playa.ui.components.backdrop.Backdrop
 import com.rentalx.playa.ui.components.backdrop.backdrops.LayerBackdrop
 import com.rentalx.playa.ui.components.backdrop.drawBackdrop
 import com.rentalx.playa.ui.components.backdrop.effects.blur
-import com.rentalx.playa.ui.components.backdrop.effects.colorControls
 import com.rentalx.playa.ui.components.backdrop.effects.lens
+import com.rentalx.playa.ui.components.backdrop.effects.vibrancy
 import com.rentalx.playa.ui.components.backdrop.highlight.Highlight
 import com.rentalx.playa.ui.components.backdrop.highlight.HighlightElement
 import com.rentalx.playa.ui.components.backdrop.internal.ShapeProvider
@@ -59,26 +64,59 @@ internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
  */
 fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
 
-/** Apple-matched defaults (Echo's GlassEffectConfig()), fixed rather than user sliders. */
-private const val VIBRANCY = 1f
-private const val BLUR_RADIUS_DP = 8f
-private const val LENS_HEIGHT = 0.5f
-private const val LENS_AMOUNT = 0.5f
+/** Apple-matched defaults tuned for crisp, translucent iOS 26 Liquid Glass. */
+private const val FULL_BLUR_PX = 5f
+private const val LITE_BLUR_PX = 1f
+private const val LENS_HEIGHT = 0.55f
+private const val LENS_AMOUNT = 0.55f
 private const val LENS_MAX_DP = 48f
-private const val SURFACE_OPACITY = 0.4f
+private const val SURFACE_OPACITY = 0.26f
 
 /**
  * Resolution fraction the glass surface records and processes its backdrop at.
  *
- * About a fifth, which is what Echo's `glassResolutionScale` comes to at this
- * blur radius. It was briefly raised to a half while the sharp-text bug was being
- * chased — wrongly, as it turned out: the cause was a transparent backdrop, not
- * the resample (see MainActivity's `paintBackdrop`). A fifth is twenty times fewer
- * pixels than full resolution through the colour matrix, the blur and the lens
- * shader, on as many as six surfaces at once in the middle of a fold, and the
- * blur is what hides the upscale.
+ * `FULL` uses 0.35× for crisp refraction with 5px blur; `LITE` uses 0.25×
+ * with 1px blur and gentler refraction + frosted tint.
  */
-private const val GLASS_RESOLUTION_SCALE = 0.22f
+private const val GLASS_RESOLUTION_SCALE = 0.35f
+private const val LITE_GLASS_RESOLUTION_SCALE = 0.25f
+private const val LITE_LENS_HEIGHT = 0.34f
+private const val LITE_LENS_AMOUNT = 0.32f
+private const val LITE_SURFACE_OPACITY = 0.46f
+private const val LITE_RIM_ALPHA_SCALE = 0.72f
+private const val LIGHTWEIGHT_FULL_OPACITY = 0.42f
+private const val LIGHTWEIGHT_LITE_OPACITY = 0.54f
+private const val FALLBACK_SURFACE_OPACITY = 0.78f
+
+/**
+ * Direct directional specular rim drawn via `drawWithCache` without any offscreen
+ * FBO, `BlurMaskFilter`, or per-frame AGSL highlight pass.
+ */
+internal fun Modifier.glassSpecularRim(
+    shape: CornerBasedShape,
+    alphaScale: Float = 1f,
+): Modifier = drawWithCache {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val strokePx = 0.75.dp.toPx()
+    val brush = Brush.linearGradient(
+        colorStops = arrayOf(
+            0.0f to Color.White.copy(alpha = 0.28f * alphaScale),
+            0.35f to Color.White.copy(alpha = 0.06f * alphaScale),
+            0.70f to Color.White.copy(alpha = 0.03f * alphaScale),
+            1.0f to Color.White.copy(alpha = 0.16f * alphaScale),
+        ),
+        start = Offset.Zero,
+        end = Offset(size.width, size.height),
+    )
+    onDrawWithContent {
+        drawContent()
+        drawOutline(
+            outline = outline,
+            brush = brush,
+            style = Stroke(width = strokePx),
+        )
+    }
+}
 
 /**
  * The hairline along a bar's edge, and what stands in for the glass rim
@@ -125,78 +163,78 @@ private const val DARK_INDICATOR_OPACITY = 0.14f
 /**
  * A lightweight visual match for liquid glass over a stable background.
  *
- * This keeps the same translucent tint, directional highlight and hairline as
- * [liquidGlass], but intentionally performs no backdrop capture, blur, lens
- * refraction or shadow rendering. When Liquid Glass is disabled or unsupported,
- * [fallbackColor] preserves the control's existing filled appearance.
+ * This keeps the same translucent tint, directional rim and hairline as
+ * [liquidGlass], with zero backdrop capture, blur, lens refraction or FBOs.
+ * When Liquid Glass is disabled or unsupported, [fallbackColor] preserves the
+ * control's filled appearance.
  */
+private val DefaultGlassHighlight: () -> Highlight = { Highlight.Default }
+private val DefaultGlassShadow: () -> Shadow = { Shadow.Default }
+
 @Composable
 fun Modifier.lightweightLiquidGlass(
     shape: CornerBasedShape,
     fallbackColor: Color,
 ): Modifier {
-    val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
+    val tier = LocalGlassTier.current
+    val useGlass = LocalLiquidGlassEnabled.current && tier != GlassTier.FALLBACK
     val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFFAFAFA)
     } else {
         Color(0xFF121212)
     }
-    val shapeProvider = ShapeProvider { shape }
 
     return clip(shape)
         .background(
-            color = if (useGlass) glassTint.copy(alpha = SURFACE_OPACITY) else fallbackColor,
+            color = if (useGlass) {
+                glassTint.copy(alpha = if (tier == GlassTier.FULL) LIGHTWEIGHT_FULL_OPACITY else LIGHTWEIGHT_LITE_OPACITY)
+            } else {
+                fallbackColor
+            },
             shape = shape,
         )
         .then(
-            if (useGlass) {
-                HighlightElement(
-                    shapeProvider = shapeProvider,
-                    highlight = { Highlight.Default },
-                )
-            } else {
-                Modifier
+            when {
+                useGlass && tier == GlassTier.FULL -> {
+                    val shapeProvider = remember(shape) { ShapeProvider({ shape }, shape) }
+                    HighlightElement(
+                        shapeProvider = shapeProvider,
+                        highlight = DefaultGlassHighlight,
+                    )
+                }
+                useGlass -> Modifier.glassSpecularRim(shape)
+                else -> Modifier
             },
         )
         .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
 }
 
 /**
- * Just the rim of liquid glass — the directional [Highlight] that catches the
+ * Just the rim of liquid glass — the directional highlight that catches
  * light along a glass edge — for a control that keeps its own fill.
- *
- * Over a flat, stable page the blur and lens of [liquidGlass] would sample a
- * single colour and change nothing a reader could see; the rim is the part
- * that reads as glass. No backdrop capture, so it costs a stroke. Nothing at
- * all while Liquid Glass is off or unsupported.
  */
 @Composable
 fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
-    if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) return this
-    val shapeProvider = remember(shape) { ShapeProvider { shape } }
-    return then(
-        HighlightElement(
-            shapeProvider = shapeProvider,
-            highlight = { Highlight.Default },
-        ),
-    )
+    val tier = LocalGlassTier.current
+    if (!LocalLiquidGlassEnabled.current || tier == GlassTier.FALLBACK) return this
+    return if (tier == GlassTier.FULL) {
+        val shapeProvider = remember(shape) { ShapeProvider({ shape }, shape) }
+        then(
+            HighlightElement(
+                shapeProvider = shapeProvider,
+                highlight = DefaultGlassHighlight,
+            ),
+        )
+    } else {
+        glassSpecularRim(shape)
+    }
 }
 
 /**
- * Renders this composable as a liquid glass surface sampling [LocalAppBackdrop]:
- * vibrancy, blur and lens refraction, then a theme-adaptive surface tint (light
- * glass on light theme, dark on dark). Returns the receiver unchanged on devices
- * without RenderEffect support — callers should still gate on [isGlassSupported]
- * to fall back to the regular Haze treatment there.
- *
- * Under "reduce dynamic blur" the surface is filled solid instead, which is what
- * that setting promises everywhere else in the app. It is checked here rather
- * than at each call site so there is one answer to it: [MainActivity] also stops
- * recording the backdrop layer when it is on, and a surface that still tried to
- * sample would be sampling a layer nothing is drawing into.
- *
- * [shape] is restricted to [CornerBasedShape] because the backdrop's lens effect
- * throws for any other shape type.
+ * Renders this composable using smart 3-tier Liquid Glass:
+ * - [GlassTier.FULL]: 0.35x light blur (2.5dp) + refraction lens + Apple beveled [Highlight] & [Shadow]
+ * - [GlassTier.LITE]: 0.25x refraction lens + frosted translucent tint + direct specular rim (zero blur)
+ * - [GlassTier.FALLBACK]: frosted translucent fill + hairline border (zero offscreen passes)
  */
 @Composable
 fun Modifier.liquidGlass(
@@ -204,51 +242,95 @@ fun Modifier.liquidGlass(
     /** Drawn over the glass in place of the theme's default tint, when set. */
     surfaceTint: Color? = null,
 ): Modifier {
-    if (!isGlassSupported()) return this
+    val glassEnabled = LocalLiquidGlassEnabled.current
+    val tier = LocalGlassTier.current
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    if (reduceDynamicBlur) {
-        return background(MaterialTheme.colorScheme.surface, shape)
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val themeTint = if (isLight) Color(0xFFFAFAFA) else Color(0xFF121212)
+
+    if (!glassEnabled || reduceDynamicBlur || tier == GlassTier.FALLBACK || !isGlassSupported()) {
+        val fallbackTint = surfaceTint ?: themeTint.copy(alpha = FALLBACK_SURFACE_OPACITY)
+        return clip(shape)
+            .background(fallbackTint, shape)
+            .then(
+                if (glassEnabled && !reduceDynamicBlur) Modifier.glassSpecularRim(shape, alphaScale = 0.65f)
+                else Modifier,
+            )
             .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
     }
+
+    val isLite = tier == GlassTier.LITE
+    val surfaceTintColor = surfaceTint ?: themeTint.copy(
+        alpha = if (isLite) LITE_SURFACE_OPACITY else SURFACE_OPACITY,
+    )
+    if (isLite && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        return clip(shape)
+            .background(surfaceTintColor, shape)
+            .glassSpecularRim(shape, alphaScale = LITE_RIM_ALPHA_SCALE)
+            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+    }
+
+    val scale = if (isLite) LITE_GLASS_RESOLUTION_SCALE else GLASS_RESOLUTION_SCALE
     val backdrop = LocalAppBackdrop.current
     val exportedBackdrop = LocalGlassExport.current
     val density = LocalDensity.current
-    val blurPx = with(density) { BLUR_RADIUS_DP.dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val themeTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFFAFAFA)
-    } else {
-        Color(0xFF121212)
+    val blurPx = if (isLite) LITE_BLUR_PX else FULL_BLUR_PX
+    val lensHeightFraction = if (isLite) LITE_LENS_HEIGHT else LENS_HEIGHT
+    val lensAmountFraction = if (isLite) LITE_LENS_AMOUNT else LENS_AMOUNT
+    val lensHeightPx = with(density) { (lensHeightFraction * LENS_MAX_DP).dp.toPx() } * scale
+    val lensAmountPx = with(density) { (lensAmountFraction * LENS_MAX_DP).dp.toPx() } * scale
+    val rememberedShape = remember(shape) { { shape } }
+    val rememberedEffects = remember(isLite, blurPx, lensHeightPx, lensAmountPx) {
+        val block: com.rentalx.playa.ui.components.backdrop.BackdropEffectScope.() -> Unit = {
+            if (isLite) {
+                blur(blurPx)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    lens(
+                        refractionHeight = lensHeightPx,
+                        refractionAmount = lensAmountPx,
+                        depthEffect = false,
+                        chromaticAberration = false,
+                    )
+                }
+            } else {
+                vibrancy()
+                blur(blurPx)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    lens(
+                        refractionHeight = lensHeightPx,
+                        refractionAmount = lensAmountPx,
+                        depthEffect = true,
+                        chromaticAberration = false,
+                    )
+                }
+            }
+        }
+        block
     }
-    val surfaceTintColor = surfaceTint ?: themeTint.copy(alpha = SURFACE_OPACITY)
+    val rememberedSurface = remember(surfaceTintColor) {
+        val block: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = {
+            drawRect(color = surfaceTintColor, size = size)
+        }
+        block
+    }
 
     return drawBackdrop(
         backdrop = backdrop,
-        shape = { shape },
-        effects = {
-            colorControls(saturation = 1f + 0.5f * VIBRANCY)
-            blur(blurPx)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                // No chromatic aberration: it is a second sampling of every
-                // pixel under the lens, on every glass surface, every frame,
-                // and what it buys is a colour fringe a couple of pixels wide
-                // along one edge. The refraction and the depth are what read as
-                // glass; the fringe is what costs the frame.
-                lens(
-                    refractionHeight = lensHeightPx,
-                    refractionAmount = lensAmountPx,
-                    depthEffect = true,
-                    chromaticAberration = false,
-                )
-            }
-        },
-        highlight = { Highlight.Default },
-        shadow = { Shadow.Default },
-        onDrawSurface = {
-            drawRect(color = surfaceTintColor, size = size)
-        },
+        shape = rememberedShape,
+        effects = rememberedEffects,
+        highlight = if (isLite) null else DefaultGlassHighlight,
+        shadow = if (isLite) null else DefaultGlassShadow,
+        onDrawSurface = rememberedSurface,
         exportedBackdrop = exportedBackdrop,
-        backdropScale = GLASS_RESOLUTION_SCALE,
+        backdropScale = scale,
+        shapeKey = shape,
+    ).then(
+        if (isLite) {
+            Modifier
+                .glassSpecularRim(shape, alphaScale = 0.90f)
+                .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+        } else {
+            Modifier
+        },
     )
 }

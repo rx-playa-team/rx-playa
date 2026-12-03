@@ -1,12 +1,17 @@
 package com.rentalx.playa.ui.components
 
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -129,7 +134,29 @@ fun <T : Any> HeldContextMenu(
         }
     }
 
-    BackHandler(enabled = open, onBack = onDismiss)
+    val backProgress = remember { Animatable(0f) }
+    val backScope = rememberCoroutineScope()
+    var backCancelJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(open) {
+        if (!open) backProgress.snapTo(0f)
+    }
+    PredictiveBackHandler(enabled = open) { backEvents ->
+        backCancelJob?.cancel()
+        try {
+            backEvents.collect { info ->
+                backProgress.snapTo(if (reduceMotion) 0f else info.progress)
+            }
+        } catch (cancelled: CancellationException) {
+            backCancelJob = backScope.launch {
+                backProgress.animateTo(
+                    0f,
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 480f),
+                )
+            }
+            throw cancelled
+        }
+        onDismiss()
+    }
 
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     // Plain white or black at half strength, so the blur shows through as
@@ -166,7 +193,7 @@ fun <T : Any> HeldContextMenu(
         content = {
             // The page, pushed back. One alpha fades the whole of it rather
             // than a blur radius being animated per frame.
-            val backdropAlpha = { progress.value.coerceIn(0f, 1f) }
+            val backdropAlpha = { (progress.value * (1f - 0.35f * backProgress.value)).coerceIn(0f, 1f) }
             Spacer(
                 Modifier
                     .fillMaxSize()
@@ -196,7 +223,10 @@ fun <T : Any> HeldContextMenu(
             Box(
                 Modifier
                     .then(if (reduceMotion) Modifier else Modifier.shadow(20.dp, cardShape, clip = false))
-                    .pointerInput(Unit) {}
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {}
                     .clip(cardShape)
                     .background(plate)
                     .border(0.5.dp, hairline, cardShape)
@@ -221,7 +251,10 @@ fun <T : Any> HeldContextMenu(
             Column(
                 Modifier
                     // Taps between rows land on the menu, not the scrim under it.
-                    .pointerInput(Unit) {}
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {}
                     // The same frosted plate the held item sits on, so the
                     // item and its menu read as one thing lifted off the page.
                     .iosMenuPanel(fillOverride = plate, rimOverride = hairline)
@@ -301,6 +334,8 @@ fun <T : Any> HeldContextMenu(
         val fromDy = itemBounds.center.y - visualCenterY
 
         layout(width, height) {
+            val bp = backProgress.value
+            val backScale = 1f - 0.08f * bp
             backdrop.place(0, 0)
             card.placeWithLayer(cardX, cardY) {
                 val p = progress.value
@@ -309,13 +344,11 @@ fun <T : Any> HeldContextMenu(
                     scaleY = liftScale
                     alpha = p.coerceIn(0f, 1f)
                 } else {
-                    val scale = lerp(1f, liftScale, p)
+                    val scale = lerp(1f, liftScale, p) * backScale
                     scaleX = scale
                     scaleY = scale
                     translationX = lerp(fromDx, 0f, p)
                     translationY = lerp(fromDy, 0f, p)
-                    // Quick, because it starts over the very item it copies:
-                    // only the plate and shadow arriving are new.
                     alpha = (p * 3f).coerceIn(0f, 1f)
                 }
             }
@@ -323,13 +356,11 @@ fun <T : Any> HeldContextMenu(
                 val p = progress.value
                 alpha = ((p - 0.1f) / 0.9f).coerceIn(0f, 1f)
                 if (!reduceMotion) {
-                    // Grows out of the corner nearest the item, and travels
-                    // with it.
                     transformOrigin = TransformOrigin(
                         pivotFractionX = if (alignEnd) 1f else 0f,
                         pivotFractionY = if (menuBelow) 0f else 1f,
                     )
-                    val scale = lerp(0.55f, 1f, p)
+                    val scale = lerp(0.55f, 1f, p) * backScale
                     scaleX = scale
                     scaleY = scale
                     translationX = lerp(fromDx, 0f, p)
@@ -342,7 +373,7 @@ fun <T : Any> HeldContextMenu(
 
 private val CARD_RADIUS = 20.dp
 
-private suspend fun PointerInputScope.swallowAll() {
+internal suspend fun PointerInputScope.swallowAll() {
     awaitPointerEventScope {
         while (true) {
             awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }

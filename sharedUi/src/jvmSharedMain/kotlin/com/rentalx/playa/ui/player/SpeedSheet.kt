@@ -69,6 +69,7 @@ internal fun SpeedSheet(
         title = stringResource(Res.string.playback_speed),
         onDismiss = onDismiss,
         modifier = modifier,
+        translucent = false,
     ) {
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -135,6 +136,7 @@ internal fun SpeedSheet(
  */
 @Composable
 private fun KeepPitchRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val haptics = rememberHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -143,7 +145,10 @@ private fun KeepPitchRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { onCheckedChange(!checked) }
+            ) {
+                haptics.play(Haptic.ToggleOn)
+                onCheckedChange(!checked)
+            }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -169,9 +174,13 @@ private fun KeepPitchRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
                 color = Color.White.copy(alpha = 0.55f),
             )
         }
+        Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = {
+                haptics.play(Haptic.ToggleOn)
+                onCheckedChange(it)
+            },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = LocalPlayerTint.current.copy(alpha = 0.9f),

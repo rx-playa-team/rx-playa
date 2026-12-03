@@ -61,6 +61,7 @@ fun ThinSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    valueProvider: (() -> Float)? = null,
     onValueChangeFinished: (() -> Unit)? = null,
     /**
      * Sends the same travelling sheen across the bar while a version swap is crossfading.
@@ -232,7 +233,7 @@ fun ThinSlider(
             // brightest on each beat, easing down between them over the unplayed
             // track colour. A drag in progress always shows the finger.
             val cover = if (dragging) 0f else mixPulse?.cover ?: 0f
-            val base = value.coerceIn(0f, 1f)
+            val base = (valueProvider?.invoke() ?: value).coerceIn(0f, 1f)
             val fraction = base + (1f - base) * cover
             // Scaled by [fillFactor]: retracted to nothing while the sheen
             // runs (two white signals on one bar would read as progress

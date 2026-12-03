@@ -55,7 +55,7 @@ extra["playaVersionName"] = providers.gradleProperty("playaVersionName").orNull 
  *
  * Empty for a release build: 1.9.4 ships without the marker, as 1.9.1 did.
  */
-extra["playaBetaSuffix"] = providers.gradleProperty("playaBetaSuffix").orNull ?: ""
+extra["playaBetaSuffix"] = providers.gradleProperty("playaBetaSuffix").orNull ?: "alpha"
 
 plugins {
     id("com.android.application") version "8.10.1" apply false

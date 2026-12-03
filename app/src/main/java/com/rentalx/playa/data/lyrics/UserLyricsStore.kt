@@ -145,7 +145,7 @@ object UserLyricsStore {
  * with none is a page of words, which is a perfectly good answer too.
  */
 internal fun userLyricsFormat(text: String): UserLyricsFormat =
-    if (LRC_STAMP.containsMatchIn(text)) UserLyricsFormat.Lrc else UserLyricsFormat.Plain
+    if (parseUserLrc(text).isNotEmpty()) UserLyricsFormat.Lrc else UserLyricsFormat.Plain
 
 /**
  * `[mm:ss]`, `[mm:ss.x]`, `[mm:ss.xx]` or `[mm:ss.xxx]` — the shapes the

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.rentalx.playa.BuildConfig
 import com.rentalx.playa.data.settings.AppSettings
 import kotlinx.coroutines.Dispatchers
@@ -233,8 +234,9 @@ object AppUpdateChecker {
             forgetOfferFromOtherChannel(beta)
             return
         }
+        val dismissKey = publishedCode?.toString() ?: version ?: tag
         // "Remind me later" silences this prompt, not the notes above it.
-        if (tag == dismissedTag) return
+        if (!force && dismissKey == dismissedTag) return
 
         val assets = release.optJSONArray("assets")
         val candidates = buildList {
@@ -273,7 +275,7 @@ object AppUpdateChecker {
             versionCode = publishedCode,
         )
         offeredChannel = beta
-        offeredTag = tag
+        offeredTag = dismissKey
     }
 
     /** Which channel the current offer came from, so the other one can take it back. */
@@ -438,7 +440,7 @@ object AppUpdateChecker {
      * and neither *is* one; the comparison needs the run itself.
      */
     internal fun versionToken(text: String): String? =
-        Regex("""v\d+(?:\.\d+)*(?:b\d+)?""", RegexOption.IGNORE_CASE).findAll(text).lastOrNull()?.value
+        Regex("""v\d+(?:\.\d+)*(?:(?:-?beta|b)\d+)?""", RegexOption.IGNORE_CASE).findAll(text).lastOrNull()?.value
             ?: Regex("""beta\d+""", RegexOption.IGNORE_CASE).find(text)?.value
 
     /**
@@ -446,23 +448,27 @@ object AppUpdateChecker {
      *
      * Two shapes live in this project. Test builds are numbered `v<ordinal>b<n>`
      * and compare as one integer (see [versionOrdinal]); published versions are
-     * dotted like `1.9.4`, where "1.10" is newer than "1.9" and an integer
-     * comparison of the leading `v1` would call them equal. Dotted versions are
-     * therefore compared component by component, and anything else falls back to
-     * the ordinal.
+     * dotted like `1.9.4` or `2.0.0b1`, where "1.10" is newer than "1.9" and a
+     * stable build without a beta suffix beats any beta of the same base
+     * version.
      */
     internal fun compareVersions(a: String, b: String): Int {
         val left = versionToken(a) ?: a
         val right = versionToken(b) ?: b
-        val leftParts = dottedParts(left)
-        val rightParts = dottedParts(right)
-        if (leftParts != null && rightParts != null) {
-            for (index in 0 until maxOf(leftParts.size, rightParts.size)) {
-                val one = leftParts.getOrElse(index) { 0 }
-                val two = rightParts.getOrElse(index) { 0 }
+        val leftDotted = dottedParts(left)
+        val rightDotted = dottedParts(right)
+        if (leftDotted != null && rightDotted != null) {
+            for (index in 0 until maxOf(leftDotted.parts.size, rightDotted.parts.size)) {
+                val one = leftDotted.parts.getOrElse(index) { 0 }
+                val two = rightDotted.parts.getOrElse(index) { 0 }
                 if (one != two) return if (one > two) 1 else -1
             }
-            return 0
+            return when {
+                leftDotted.beta == rightDotted.beta -> 0
+                leftDotted.beta == null -> 1
+                rightDotted.beta == null -> -1
+                else -> leftDotted.beta.compareTo(rightDotted.beta)
+            }
         }
         return versionOrdinal(left).compareTo(versionOrdinal(right))
     }
@@ -498,13 +504,17 @@ object AppUpdateChecker {
     internal fun channelChange(current: String, target: String): ChannelChange =
         if (compareVersions(target, current) < 0) ChannelChange.Rollback else ChannelChange.Update
 
-    /** "v1.9.4"/"1.9.4" as numbers, or null when the string is not dotted. */
-    private fun dottedParts(version: String): List<Int>? {
-        val body = version.removePrefix("v").removePrefix("V")
-        if (!body.contains('.')) return null
-        val numbers = body.substringBefore('b').split('.')
-        val parsed = numbers.map { it.toIntOrNull() ?: return null }
-        return parsed.ifEmpty { null }
+    private data class DottedVersion(val parts: List<Int>, val beta: Int?)
+
+    private val DOTTED_VERSION = Regex("""^v?(\d+(?:\.\d+)+)(?:(?:-?beta|b)(\d+))?$""", RegexOption.IGNORE_CASE)
+
+    /** "v1.9.4" / "2.0.0b1" / "2.0.0-beta2" parsed into components and optional beta, or null when not dotted. */
+    private fun dottedParts(version: String): DottedVersion? {
+        val match = DOTTED_VERSION.matchEntire(version.trim()) ?: return null
+        val parsed = match.groupValues[1].split('.').map { it.toIntOrNull() ?: return null }
+        if (parsed.isEmpty()) return null
+        val beta = match.groupValues[2].takeIf { it.isNotEmpty() }?.toIntOrNull()
+        return DottedVersion(parsed, beta)
     }
 
     internal fun versionOrdinal(name: String): Int {
@@ -635,8 +645,9 @@ object AppUpdateChecker {
         check(info.packageName == context.packageName) {
             "Downloaded APK is for ${info.packageName}, not ${context.packageName}"
         }
-        if (expectedCode != null && info.longVersionCode < expectedCode) {
-            error("Downloaded APK is version ${info.longVersionCode}, wanted $expectedCode")
+        val actualCode = PackageInfoCompat.getLongVersionCode(info)
+        if (expectedCode != null && actualCode < expectedCode) {
+            error("Downloaded APK is version $actualCode, wanted $expectedCode")
         }
     }
 

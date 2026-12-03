@@ -260,10 +260,7 @@ fun AccountAndScrobblingScreen(
             }
         }
 
-        SettingsGroup(
-            header = "VK Music",
-            footer = stringResource(R.string.vk_import_subtitle),
-        ) {
+        SettingsGroup(header = "VK Music") {
             SettingsRow(
                 icon = Icons.Rounded.MusicNote,
                 title = "VK Music",
@@ -310,10 +307,10 @@ fun AccountAndScrobblingScreen(
                     )
                     else -> stringResource(R.string.connected)
                 },
-                onClick = {
-                    if (yandexToken.isBlank() || yandexState.stage == YandexMusicSyncStage.AUTH_EXPIRED) {
-                        onOpenYandexMusicLogin()
-                    }
+                onClick = if (yandexToken.isBlank() || yandexState.stage == YandexMusicSyncStage.AUTH_EXPIRED) {
+                    onOpenYandexMusicLogin
+                } else {
+                    null
                 },
             )
             if (yandexToken.isNotBlank()) {
@@ -458,11 +455,7 @@ fun AccountAndScrobblingScreen(
                     },
                     onClick = {
                         if (lastfmSessionKey.isNotBlank()) {
-                            AppSettings.setLastfmSessionKey("")
-                            AppSettings.setLastfmUsername("")
-                            AppSettings.setLastfmEnabled(false)
-                            AppSettings.setLastfmScrobbleEnabled(false)
-                            AppSettings.setLastfmNowPlaying(false)
+                            AppSettings.setLastfmEnabled(!lastfmEnabled)
                         } else {
                             onOpenLastfmLogin()
                         }
@@ -509,6 +502,19 @@ fun AccountAndScrobblingScreen(
                         onClick = { AppSettings.setLastfmNowPlaying(!lastfmNowPlayingEnabled) },
                     )
                 }
+                if (lastfmSessionKey.isNotBlank()) {
+                    RowDivider()
+                    DestructiveRow(
+                        label = stringResource(R.string.disconnect),
+                        onClick = {
+                            AppSettings.setLastfmSessionKey("")
+                            AppSettings.setLastfmUsername("")
+                            AppSettings.setLastfmEnabled(false)
+                            AppSettings.setLastfmScrobbleEnabled(false)
+                            AppSettings.setLastfmNowPlaying(false)
+                        },
+                    )
+                }
             }
 
             if (lastfmEnabled && lastfmSessionKey.isNotBlank()) {
@@ -517,7 +523,7 @@ fun AccountAndScrobblingScreen(
                         icon = SfIcons.Tune,
                         title = stringResource(R.string.min_song_duration),
                         subtitle = stringResource(R.string.min_song_duration_subtitle),
-                        value = "${scrobbleMinDuration}s",
+                        value = stringResource(R.string.seconds_short, scrobbleMinDuration),
                         sliderValue = scrobbleMinDuration.toFloat(),
                         onSliderValue = { AppSettings.setScrobbleMinDuration(it.roundToInt()) },
                         valueRange = 15f..120f,

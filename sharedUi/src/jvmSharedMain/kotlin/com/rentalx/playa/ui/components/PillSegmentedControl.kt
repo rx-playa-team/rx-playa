@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -152,7 +153,7 @@ fun PillSegmentedControl(
                                 val width = pillWidth.roundToInt().coerceAtLeast(0)
                                 val placeable = measurable.measure(Constraints.fixed(width, constraints.maxHeight))
                                 layout(constraints.maxWidth, constraints.maxHeight) {
-                                    placeable.place(pillStart.roundToInt(), 0)
+                                    placeable.placeRelative(pillStart.roundToInt(), 0)
                                 }
                             }
                             .clip(PillShape)
@@ -187,14 +188,14 @@ fun PillSegmentedControl(
     }
 }
 
-/** Placed [x] pixels along. */
+/** Placed [x] pixels along the layout start axis. */
 private fun Modifier.atX(x: Float): Modifier = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints)
-    layout(placeable.width, placeable.height) { placeable.place(IntOffset(x.roundToInt(), 0)) }
+    layout(placeable.width, placeable.height) { placeable.placeRelative(x.roundToInt(), 0) }
 }
 
-private val TrackShape = SquirclePillShape()
-private val PillShape = SquirclePillShape()
+private val TrackShape = RoundedCornerShape(percent = 50)
+private val PillShape = RoundedCornerShape(percent = 50)
 
 /** Apple's tertiary fill: a grey at a quarter on dark and an eighth on light. */
 private val TRACK_FILL = Color(0xFF767680)

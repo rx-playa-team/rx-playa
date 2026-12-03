@@ -163,20 +163,30 @@ private fun LyricsProviderRow(
             }
         }
         Spacer(Modifier.width(13.dp))
+        val textAlpha = when {
+            current -> 1f
+            state == LyricsProviderState.NOT_FOUND -> 0.42f
+            else -> 0.85f
+        }
+        val subtitleAlpha = when {
+            current -> 0.7f
+            state == LyricsProviderState.NOT_FOUND -> 0.35f
+            else -> 0.5f
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 text = source.label,
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                 ),
-                color = Color.White.copy(alpha = if (current) 1f else 0.85f),
+                color = Color.White.copy(alpha = textAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = status,
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = if (current) 0.7f else 0.5f),
+                color = Color.White.copy(alpha = subtitleAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

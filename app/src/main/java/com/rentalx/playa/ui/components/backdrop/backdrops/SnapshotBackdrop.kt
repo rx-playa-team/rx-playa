@@ -1,6 +1,7 @@
 package com.rentalx.playa.ui.components.backdrop.backdrops
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -122,6 +124,17 @@ fun rememberSnapshotBackdrop(): SnapshotBackdrop = remember { SnapshotBackdrop()
 fun Modifier.snapshotBackdropSource(backdrop: SnapshotBackdrop): Modifier {
     val graphicsContext = LocalGraphicsContext.current
     val scope = rememberCoroutineScope()
+    val pendingLayers = remember(graphicsContext) {
+        java.util.Collections.synchronizedSet(mutableSetOf<GraphicsLayer>())
+    }
+    DisposableEffect(graphicsContext) {
+        onDispose {
+            val leftover = synchronized(pendingLayers) {
+                pendingLayers.toList().also { pendingLayers.clear() }
+            }
+            leftover.forEach { graphicsContext.releaseGraphicsLayer(it) }
+        }
+    }
     return this
         .onGloballyPositioned { backdrop.sourceCoordinates = it }
         .drawWithContent {
@@ -131,20 +144,26 @@ fun Modifier.snapshotBackdropSource(backdrop: SnapshotBackdrop): Modifier {
             backdrop.handled = request
             if (size.width < 1f || size.height < 1f) return@drawWithContent
             val layer = graphicsContext.createGraphicsLayer()
+            pendingLayers.add(layer)
             val width = (size.width * SNAPSHOT_SCALE).roundToInt().coerceAtLeast(1)
             val height = (size.height * SNAPSHOT_SCALE).roundToInt().coerceAtLeast(1)
             layer.record(size = IntSize(width, height)) {
                 scale(SNAPSHOT_SCALE, pivot = Offset.Zero) { this@drawWithContent.drawContent() }
             }
             val generation = backdrop.generation
-            scope.launch {
+            val job = scope.launch {
                 try {
                     // Only if nothing asked again, or let go, in the meantime.
                     val still = layer.toImageBitmap()
                     if (backdrop.handled == request && backdrop.generation == generation) backdrop.image = still
                 } finally {
-                    graphicsContext.releaseGraphicsLayer(layer)
+                    if (pendingLayers.remove(layer)) {
+                        graphicsContext.releaseGraphicsLayer(layer)
+                    }
                 }
+            }
+            if (job.isCancelled && pendingLayers.remove(layer)) {
+                graphicsContext.releaseGraphicsLayer(layer)
             }
         }
 }

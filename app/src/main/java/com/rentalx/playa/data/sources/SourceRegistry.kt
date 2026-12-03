@@ -146,16 +146,22 @@ object SourceRegistry {
                 SourceConfig(
                     kind = kind,
                     baseUrl = if (kind == SourceKind.FLASHMUSIC) DEFAULT_FLASHMUSIC_URL else "",
+                    enabled = kind != SourceKind.FLASHMUSIC,
                 )
             }
 
         // Both retired kinds go, whatever an older install stored: the built-in
         // module index was never seeded by this fork, and JioSaavn is the source
         // FlashMusic replaces. A custom module the user entered is kept.
+        // FlashMusic is temporarily locked off until backend rollout is ready.
         return seeded
             .filterNot { it.kind == SourceKind.MODULE || it.kind == SourceKind.JIOSAAVN }
             .map { config ->
-                if (config.kind == SourceKind.YOUTUBE && !config.enabled) config.copy(enabled = true) else config
+                when {
+                    config.kind == SourceKind.YOUTUBE && !config.enabled -> config.copy(enabled = true)
+                    config.kind == SourceKind.FLASHMUSIC && config.enabled -> config.copy(enabled = false)
+                    else -> config
+                }
             }
     }
 
@@ -321,10 +327,12 @@ object SourceRegistry {
 
     fun add(config: SourceConfig) = publish(configs.value + config.tidied())
 
-    fun update(config: SourceConfig) =
+    fun update(config: SourceConfig) {
+        if (config.kind == SourceKind.FLASHMUSIC) return
         config.tidied().let { tidied ->
             publish(configs.value.map { if (it.id == tidied.id) tidied else it })
         }
+    }
 
     /**
      * The config as it should be stored, rather than as it was typed.
@@ -358,7 +366,9 @@ object SourceRegistry {
      * see [SourcesScreen][com.rentalx.playa.ui.screens.SourcesScreen].
      */
     fun setEnabled(configId: String, enabled: Boolean) {
-        if (!enabled && config(configId)?.kind == SourceKind.YOUTUBE) return
+        val kind = config(configId)?.kind
+        if (kind == SourceKind.FLASHMUSIC) return
+        if (!enabled && kind == SourceKind.YOUTUBE) return
         publish(configs.value.map { if (it.id == configId) it.copy(enabled = enabled) else it })
     }
 

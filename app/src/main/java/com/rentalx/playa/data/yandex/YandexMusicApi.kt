@@ -672,6 +672,7 @@ class YandexMusicApi internal constructor(
             .get()
             .build()
         val info = runCatching { execute(request).resultObject().objectAt("downloadInfo") }
+            .onFailure { if (it is CancellationException) throw it }
             .getOrNull() ?: return@withContext null
         if (info.stringAt("transport") != "raw") return@withContext null
         YandexLossless(

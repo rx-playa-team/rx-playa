@@ -1,7 +1,10 @@
 package com.rentalx.playa.download
 
+import com.rentalx.playa.data.lyrics.EmbeddedLyrics
+import com.rentalx.playa.data.lyrics.WORD_LYRICS_FIELD
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,5 +59,57 @@ class Id3v2TaggerTest {
         assertTrue(body.contains("APIC"))
         assertTrue(body.contains("image/jpeg"))
         assertTrue(body.contains("USLT"))
+    }
+
+    @Test
+    fun `USLT frame payload includes UTF-16 null terminator between descriptor and lyrics`() {
+        val lyrics = "[00:01.00]hello"
+        val tagged = Id3v2Tagger.tag(audio, "Title", "Artist", null, lyrics, null, "image/jpeg")
+        val payload = findFramePayload(tagged, "USLT")
+        assertNotNull(payload)
+
+        val expected = byteArrayOf(1) +
+            "und".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            byteArrayOf(0x00, 0x00) +
+            byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            lyrics.toByteArray(Charsets.UTF_16LE)
+        assertArrayEquals(expected, payload)
+        assertEquals(lyrics, EmbeddedLyrics.fromBytes(tagged))
+    }
+
+    @Test
+    fun `TXXX frame payload includes UTF-16 null terminator between description and value`() {
+        val lyrics = "[00:01.00]hello"
+        val wordLyrics = "[00:01.00]<00:01.00>hello"
+        val tagged = Id3v2Tagger.tag(audio, "Title", "Artist", null, lyrics, null, "image/jpeg", wordLyrics)
+        val payload = findFramePayload(tagged, "TXXX")
+        assertNotNull(payload)
+
+        val expected = byteArrayOf(1) +
+            byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            WORD_LYRICS_FIELD.toByteArray(Charsets.UTF_16LE) +
+            byteArrayOf(0x00, 0x00) +
+            byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            wordLyrics.toByteArray(Charsets.UTF_16LE)
+        assertArrayEquals(expected, payload)
+        assertEquals(wordLyrics, EmbeddedLyrics.fromBytes(tagged))
+    }
+
+    private fun findFramePayload(tagged: ByteArray, frameId: String): ByteArray? {
+        val tagEnd = 10 + syncsafe(tagged)
+        var pos = 10
+        while (pos + 10 <= tagEnd) {
+            val id = String(tagged, pos, 4, Charsets.US_ASCII)
+            val size = ((tagged[pos + 4].toInt() and 0xFF) shl 24) or
+                ((tagged[pos + 5].toInt() and 0xFF) shl 16) or
+                ((tagged[pos + 6].toInt() and 0xFF) shl 8) or
+                (tagged[pos + 7].toInt() and 0xFF)
+            val start = pos + 10
+            val end = start + size
+            if (id == frameId) return tagged.copyOfRange(start, end)
+            pos = end
+        }
+        return null
     }
 }

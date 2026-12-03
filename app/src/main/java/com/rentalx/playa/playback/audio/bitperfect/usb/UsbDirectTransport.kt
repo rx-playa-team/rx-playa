@@ -103,7 +103,9 @@ internal class UsbDirectTransport private constructor(
     }
 
     override fun write(buffer: ByteBuffer): Int {
-        val count = call { UsbDirectNative.write(handle, buffer, buffer.position(), minOf(buffer.remaining(), MAX_WRITE)) }
+        val frameBytes = ((outputBits / 8) * channelCount).coerceAtLeast(1)
+        val alignedMax = (MAX_WRITE / frameBytes).coerceAtLeast(1) * frameBytes
+        val count = call { UsbDirectNative.write(handle, buffer, buffer.position(), minOf(buffer.remaining(), alignedMax)) }
         buffer.position(buffer.position() + count)
         return count
     }

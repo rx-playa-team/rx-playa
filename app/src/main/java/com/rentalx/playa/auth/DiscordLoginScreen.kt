@@ -146,10 +146,12 @@ fun DiscordLoginScreen(
                 settings.userAgentString = browserUserAgent(settings.userAgentString)
 
                 var captured = false
+                var released = false
                 var attempts = 0
+                var pendingRetry: Runnable? = null
 
                 fun harvestToken() {
-                    if (captured) return
+                    if (captured || released) return
                     if (attempts >= MAX_TOKEN_ATTEMPTS) {
                         TrackLog.w(
                             "Discord",
@@ -199,18 +201,23 @@ fun DiscordLoginScreen(
                         result: JsResult,
                     ): Boolean {
                         result.confirm()
-                        if (captured) return true
+                        if (captured || released) return true
 
                         val token = message.takeUnless {
                             it.isBlank() || it == "null" || it == "undefined"
                         }
                         if (token == null) {
                             // Client still booting — the key isn't written yet.
-                            view.postDelayed({ harvestToken() }, TOKEN_RETRY_MS)
+                            pendingRetry?.let(view::removeCallbacks)
+                            val retry = Runnable { harvestToken() }
+                            pendingRetry = retry
+                            view.postDelayed(retry, TOKEN_RETRY_MS)
                             return true
                         }
 
                         captured = true
+                        pendingRetry?.let(view::removeCallbacks)
+                        pendingRetry = null
                         TrackLog.d("Discord", "token captured after $attempts read(s)", about = null)
                         // Hide before handing the token over, so the Discord
                         // client we're sitting on doesn't flash up as the
@@ -221,9 +228,19 @@ fun DiscordLoginScreen(
                     }
                 }
 
+                tag = Runnable {
+                    released = true
+                    pendingRetry?.let(::removeCallbacks)
+                    pendingRetry = null
+                }
                 webView = this
                 loadUrl("https://discord.com/login")
             }
+        },
+        onRelease = { view ->
+            (view.tag as? Runnable)?.run()
+            view.tag = null
+            view.destroy()
         },
     )
 

@@ -96,7 +96,7 @@ fun clearYandexMusicWebSession() {
             ?.map { it.substringBefore('=').trim() }
             ?.filter(String::isNotEmpty)
             ?.forEach { name ->
-                val expired = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+                val expired = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Secure"
                 manager.setCookie(url, expired)
                 manager.setCookie(url, "$expired; Domain=.yandex.ru")
                 manager.setCookie(url, "$expired; Domain=.yandex.com")
@@ -104,9 +104,12 @@ fun clearYandexMusicWebSession() {
     }
     manager.flush()
     // The web player keeps its own session in localStorage/IndexedDB, which is
-    // what would otherwise sign the next visit straight back in — the cookies
-    // above are not the whole of it.
-    WebStorage.getInstance().deleteAllData()
+    // what would otherwise sign the next visit straight back in — clear only
+    // Yandex's origins so other logins in WebStorage survive.
+    runCatching {
+        val storage = WebStorage.getInstance()
+        urls.forEach { storage.deleteOrigin(it) }
+    }
 }
 
 /** Embedded Yandex OAuth login which captures the access token from the final URL fragment. */

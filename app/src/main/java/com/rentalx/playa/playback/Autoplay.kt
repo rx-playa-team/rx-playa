@@ -6,22 +6,40 @@ import com.rentalx.playa.data.YtMusicRepository
 import com.rentalx.playa.data.importing.BasicExternalPlaylistTrack
 import com.rentalx.playa.data.importing.ExternalPlaylistImporter
 import com.rentalx.playa.data.listentogether.ListenTogether
+import com.rentalx.playa.playback.QueueSource
+import com.rentalx.playa.data.model.PlaybackSourceType
 import com.rentalx.playa.data.model.QueueTier
 import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.model.normalizedArtistName
+import com.rentalx.playa.data.soundcloud.SOUNDCLOUD_TRACK_PREFIX
 import com.rentalx.playa.data.personalization.TasteProfile
 import com.rentalx.playa.data.personalization.WaveMemory
+import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.sources.SourceRadio
 import com.rentalx.playa.data.sources.TrackMatcher
 import com.rentalx.playa.playback.TrackText
 import com.rentalx.playa.playback.QueueCoordinator.asQueueEntry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
 /** Most AutoPlay-suggested tracks kept queued ahead of the current one at once. */
 const val MAX_QUEUED_AUTOPLAY = 10
+
+/** Target number of upcoming tracks maintained ahead in an active RX Wave queue. */
+const val WAVE_TARGET_UPCOMING = 15
+
+/** Number of upcoming tracks at or below which a non-wave queue also tops up early. */
+private const val NON_WAVE_LOW_UPCOMING = 3
+
+/** Maximum concurrency for parallel seed radio fetches when building a personal wave. */
+private const val WAVE_FETCH_CONCURRENCY = 6
 
 /**
  * Marks a row that belongs to the listener's own RX Wave, so its AutoPlay asks
@@ -29,8 +47,22 @@ const val MAX_QUEUED_AUTOPLAY = 10
  */
 const val RX_WAVE_SOURCE_ID = "rx-wave"
 
+/**
+ * Station name written on RX Wave rows so SoundCloud tracks (whose
+ * [Song.playbackSourceId] must remain their track URL) and the Home screen's
+ * RX Wave card can still recognize them unambiguously.
+ */
+const val RX_WAVE_RADIO_NAME = "RX Wave"
+
+internal fun Song.isRxWaveTrack(): Boolean =
+    playbackSourceId == RX_WAVE_SOURCE_ID ||
+        (playbackSource == RX_WAVE_RADIO_NAME && radioName?.startsWith(RX_WAVE_RADIO_NAME) == true)
+
 /** Most liked artists whose radios one wave asks, before it gives up. */
-private const val MAX_PERSONAL_WAVE_SEEDS = 24
+private const val MAX_PERSONAL_WAVE_SEEDS = 16
+
+/** Compact seed budget for quick RX Wave background top-ups. */
+private const val WAVE_REFILL_SEEDS = 8
 
 /** How long a seed is given to find a YouTube twin before the station moves on. */
 private const val SEED_MATCH_TIMEOUT_MS = 1_500L
@@ -161,6 +193,62 @@ fun autoplayQueueNeedsRefresh(
     currentIndex >= 0 &&
     currentIndex == itemCount - 1
 
+internal data class QueueRefillDecision(
+    val shouldRefill: Boolean,
+    val tracksToRequest: Int,
+    val totalUpcoming: Int,
+)
+
+/**
+ * Computes whether the active queue needs an ahead-of-time top-up and how many
+ * tracks to request.
+ *
+ * RX Wave stations stay active even when global non-wave AutoPlay is disabled
+ * and top back up to [waveTargetUpcoming] whenever [totalUpcoming] drops to
+ * [waveRefillThreshold] or below. Ordinary queues respect [autoplayEnabled] and
+ * refill when AutoPlay's buffer is below [maxQueuedAutoplay].
+ */
+internal fun queueRefillDecision(
+    isRxWave: Boolean,
+    autoplayEnabled: Boolean,
+    repeatAll: Boolean,
+    inParty: Boolean,
+    partyAutoplayEnabled: Boolean,
+    isPartySupplier: Boolean,
+    currentIndex: Int,
+    itemCount: Int,
+    autoplayAheadCount: Int,
+    loadInProgress: Boolean,
+    waveRefillThreshold: Int = AppSettings.DEFAULT_WAVE_REFILL_THRESHOLD,
+    waveTargetUpcoming: Int = WAVE_TARGET_UPCOMING,
+    maxQueuedAutoplay: Int = MAX_QUEUED_AUTOPLAY,
+): QueueRefillDecision {
+    val totalUpcoming = if (currentIndex >= 0 && itemCount > currentIndex + 1) {
+        itemCount - 1 - currentIndex
+    } else {
+        0
+    }
+    if (repeatAll || loadInProgress || currentIndex < 0) {
+        return QueueRefillDecision(false, 0, totalUpcoming)
+    }
+    if (inParty && (!partyAutoplayEnabled || !isPartySupplier)) {
+        return QueueRefillDecision(false, 0, totalUpcoming)
+    }
+    if (isRxWave) {
+        if (totalUpcoming > waveRefillThreshold.coerceAtLeast(0)) {
+            return QueueRefillDecision(false, 0, totalUpcoming)
+        }
+        val needed = (waveTargetUpcoming - totalUpcoming).coerceAtLeast(1)
+        return QueueRefillDecision(true, needed, totalUpcoming)
+    }
+    if (!autoplayEnabled) {
+        return QueueRefillDecision(false, 0, totalUpcoming)
+    }
+    val needed = (maxQueuedAutoplay - autoplayAheadCount).coerceAtLeast(0)
+    val low = needed > 0 || (totalUpcoming <= NON_WAVE_LOW_UPCOMING && autoplayAheadCount < maxQueuedAutoplay)
+    return QueueRefillDecision(low && needed > 0, needed, totalUpcoming)
+}
+
 /** True only for a real YouTube upload id, never an external provider identity. */
 internal fun isYouTubeVideoId(id: String): Boolean = YOUTUBE_VIDEO_ID.matches(id)
 
@@ -191,37 +279,41 @@ suspend fun youtubeSeedFor(song: Song): String? {
         )?.videoId
     }
 }
+/** Tags [this] song as belonging to RX Wave while preserving SoundCloud playback routing. */
+internal fun Song.asRxWaveTrack(stationName: String = RX_WAVE_RADIO_NAME): Song {
+    val preservedSourceId = if (videoId.startsWith(SOUNDCLOUD_TRACK_PREFIX)) {
+        playbackSourceId
+    } else {
+        RX_WAVE_SOURCE_ID
+    }
+    return withQueueSource(QueueSource(RX_WAVE_RADIO_NAME, PlaybackSourceType.QUEUE, preservedSourceId))
+        .copy(radioName = stationName, playbackSourceId = preservedSourceId)
+}
+
 /**
- * Loads, de-duplicates and resolves one AutoPlay batch. The playback service is
- * the only caller for the AutoPlay toggle; the player UI's explicit radio start
- * uses this same helper for its initial station batch.
+ * Loads, de-duplicates and resolves one AutoPlay or RX Wave batch.
+ *
+ * When [seedSong] belongs to RX Wave, respects [WaveSession.mode] (personal taste
+ * graph vs track-seeded wave) and enforces positional deduplication via [WaveMemory]
+ * even when Yandex "My Wave" is absent.
  */
 suspend fun loadAutoplayTracks(
     existing: List<Song>,
     seedSong: Song,
     limit: Int = MAX_QUEUED_AUTOPLAY,
 ): Result<List<Song>> {
-    val seed = youtubeSeedFor(seedSong)
-    // A wave continues from the account's own station. A per-artist search is
-    // what autoplay falls back to, and it is exactly the same-artist run the
-    // listener hears when the rotor's first five tracks end.
-    val fromWave = if (seedSong.playbackSourceId == RX_WAVE_SOURCE_ID) {
-        SourceRadio.yandexPersonalWave(limit)
-    } else {
-        emptyList()
+    if (seedSong.isRxWaveTrack()) {
+        return loadWaveAutoplayBatch(existing, seedSong, limit)
     }
+    val seed = youtubeSeedFor(seedSong)
     // A music video plays on with music videos, as YouTube Music does.
     val videos = seedSong.isVideo && seed == seedSong.videoId
-    val fromYouTube = if (fromWave.isNotEmpty()) {
-        emptyList()
-    } else {
-        seed?.let { youTubeRadio(it, preferVideo = videos) }.orEmpty()
-    }
+    val fromYouTube = seed?.let { youTubeRadio(it, preferVideo = videos) }.orEmpty()
     // A station is not a YouTube feature. When that call is refused — a network
     // Google blocks answers 403 and nothing else — or the track has no YouTube
     // twin at all, the other catalogues are asked instead of the queue simply
     // ending.
-    val related = (fromWave.ifEmpty { fromYouTube.ifEmpty { SourceRadio.related(seedSong, limit) } })
+    val related = fromYouTube.ifEmpty { SourceRadio.related(seedSong, limit) }
         .filterNot { isStrangerEdit(it, seedSong) }
         .let { QueueBuilder.rankRelated(seedSong, it) }
     val extra = QueueBuilder.extend(
@@ -235,13 +327,230 @@ suspend fun loadAutoplayTracks(
     if (extra.isEmpty()) return Result.success(emptyList())
 
     return Result.success(extra.map {
+        val isSoundCloud = it.videoId.startsWith(SOUNDCLOUD_TRACK_PREFIX)
+        val resolvedSourceId = if (isSoundCloud && !it.playbackSourceId.isNullOrBlank()) {
+            it.playbackSourceId
+        } else {
+            seedSong.playbackSourceId
+        }
         it.copy(
             radioName = seedSong.radioName,
             playbackSource = seedSong.playbackSource,
             playbackSourceType = seedSong.playbackSourceType,
-            playbackSourceId = seedSong.playbackSourceId,
+            playbackSourceId = resolvedSourceId,
         ).asQueueEntry(QueueTier.AUTOPLAY)
     })
+}
+
+private suspend fun loadWaveAutoplayBatch(
+    existing: List<Song>,
+    seedSong: Song,
+    limit: Int,
+): Result<List<Song>> {
+    val activeMode = WaveSession.mode
+    val stationName = when (activeMode) {
+        is WaveSession.Mode.Track -> activeMode.stationName
+        WaveSession.Mode.Personal -> seedSong.radioName ?: RX_WAVE_RADIO_NAME
+    }
+    if (activeMode is WaveSession.Mode.Track) {
+        val trackWave = loadTrackWave(
+            seed = activeMode.seed,
+            existing = existing,
+            limit = limit,
+            stationName = stationName,
+        )
+        if (trackWave.isNotEmpty()) {
+            return Result.success(trackWave.map { it.asQueueEntry(QueueTier.AUTOPLAY) })
+        }
+    }
+
+    val disliked = TrackRatingStore.dislikedSongs()
+    val recentServed = WaveMemory.recentlyServed()
+    val yandexBatch = runCatching { SourceRadio.yandexPersonalWave(limit) }
+        .onFailure { if (it is CancellationException) throw it }
+        .getOrDefault(emptyList())
+    val filteredYandex = filterWaveCandidates(
+        candidates = yandexBatch,
+        existing = existing,
+        disliked = disliked,
+        recentServed = recentServed,
+        limit = limit,
+    )
+    if (filteredYandex.size >= (limit / 2).coerceAtLeast(3)) {
+        WaveMemory.remember(filteredYandex)
+        return Result.success(
+            filteredYandex.map { it.asRxWaveTrack(stationName).asQueueEntry(QueueTier.AUTOPLAY) },
+        )
+    }
+
+    // Yandex "My Wave" unavailable or thin: continue seamlessly from the taste graph
+    // across multiple seeds instead of collapsing into single-artist autoplay.
+    val effectiveProfile = WaveSession.effectiveProfile(
+        likedFallback = TrackRatingStore.likedSongs(),
+        extraSeeds = existing,
+        disliked = disliked,
+    )
+    val planned = if (!effectiveProfile.isEmpty) {
+        loadPersonalWave(
+            profile = effectiveProfile,
+            disliked = disliked,
+            exclude = existing,
+            limit = (limit - filteredYandex.size).coerceAtLeast(limit),
+            seedBudget = WAVE_REFILL_SEEDS,
+        ).getOrNull().orEmpty()
+    } else {
+        emptyList()
+    }
+    val combined = (filteredYandex + planned)
+        .filterNot { candidate -> existing.any { QueueBuilder.isSameRecording(it, candidate) } }
+        .distinctBy { PersonalWavePlanner.recordingKey(it) }
+        .take(limit)
+    if (combined.isNotEmpty()) {
+        WaveMemory.remember(combined)
+        return Result.success(
+            combined.map { it.asRxWaveTrack(stationName).asQueueEntry(QueueTier.AUTOPLAY) },
+        )
+    }
+
+    // Last resort: diverse source radio from current track + queue neighbors, still deduped.
+    val related = fetchTrackWavePool(seedSong, existing, limit)
+    val fallback = QueueBuilder.extend(
+        existing = existing,
+        candidates = related.filterNot {
+            it.videoId in recentServed.videoIds ||
+                PersonalWavePlanner.recordingKey(it) in recentServed.recordings
+        },
+        limit = limit,
+        preferVideos = seedSong.isVideo,
+        excluded = disliked,
+        seedSong = seedSong,
+    ).ifEmpty {
+        QueueBuilder.extend(
+            existing = existing,
+            candidates = related,
+            limit = limit,
+            preferVideos = seedSong.isVideo,
+            excluded = disliked,
+            seedSong = seedSong,
+        )
+    }
+    if (fallback.isEmpty()) return Result.success(emptyList())
+    WaveMemory.remember(fallback)
+    return Result.success(
+        fallback.map { it.asRxWaveTrack(stationName).asQueueEntry(QueueTier.AUTOPLAY) },
+    )
+}
+
+/**
+ * Builds an RX Wave station anchored on a specific [seed] track: combines its
+ * own radio with parallel neighbor exploration so the station feels like My Wave
+ * on that track's vibe rather than an endless discography of one artist.
+ */
+suspend fun loadTrackWave(
+    seed: Song,
+    existing: List<Song> = emptyList(),
+    limit: Int = PERSONAL_WAVE_TRACKS,
+    stationName: String = WaveSession.trackWaveTitle(seed),
+): List<Song> {
+    val disliked = TrackRatingStore.dislikedSongs()
+    val recentServed = WaveMemory.recentlyServed()
+    val pool = fetchTrackWavePool(seed, existing, limit * 2)
+    val strictCandidates = pool.filterNot { candidate ->
+        candidate.videoId in recentServed.videoIds ||
+            PersonalWavePlanner.recordingKey(candidate) in recentServed.recordings
+    }
+    val strictPick = QueueBuilder.extend(
+        existing = existing,
+        candidates = QueueBuilder.rankRelated(seed, strictCandidates),
+        limit = limit,
+        preferVideos = seed.isVideo,
+        excluded = disliked,
+        seedSong = seed,
+    )
+    val picked = if (strictPick.size >= minOf(4, limit)) {
+        strictPick
+    } else {
+        QueueBuilder.extend(
+            existing = existing + strictPick,
+            candidates = QueueBuilder.rankRelated(seed, pool),
+            limit = (limit - strictPick.size).coerceAtLeast(0),
+            preferVideos = seed.isVideo,
+            excluded = disliked,
+            seedSong = seed,
+        ).let { strictPick + it }
+    }
+    if (picked.isEmpty()) return emptyList()
+    WaveMemory.remember(picked)
+    return picked.map { it.asRxWaveTrack(stationName) }
+}
+
+private suspend fun fetchTrackWavePool(
+    seed: Song,
+    neighbors: List<Song>,
+    targetSize: Int,
+): List<Song> = coroutineScope {
+    val ytJob = async {
+        val vid = youtubeSeedFor(seed) ?: return@async emptyList<Song>()
+        youTubeRadio(vid, preferVideo = seed.isVideo)
+    }
+    val sourceJob = async { SourceRadio.relatedDiverse(seed, neighbors, targetSize.coerceAtLeast(12)) }
+    val firstHop = (ytJob.await() + sourceJob.await())
+        .filterNot { isStrangerEdit(it, seed) }
+        .distinctBy { it.videoId }
+
+    // Hop 2: query up to 3 distinct artists discovered in hop 1 in parallel so
+    // track-seeded waves blend related acts smoothly without drifting off-topic.
+    val seedArtist = normalizedArtistName(seed.artist)
+    val neighborSeeds = firstHop.asSequence()
+        .filter { it.artist.isNotBlank() && normalizedArtistName(it.artist) != seedArtist }
+        .distinctBy { normalizedArtistName(it.artist) }
+        .take(3)
+        .toList()
+    val secondHop = if (neighborSeeds.isNotEmpty()) {
+        val sem = Semaphore(3)
+        neighborSeeds.map { neighbor ->
+            async {
+                sem.withPermit {
+                    withTimeoutOrNull(3_500L) {
+                        val yt = youtubeSeedFor(neighbor)?.let { youTubeRadio(it, preferVideo = neighbor.isVideo) }.orEmpty()
+                        yt.ifEmpty { SourceRadio.related(neighbor, WAVE_RADIO_PER_SOURCE) }
+                    }.orEmpty()
+                }
+            }
+        }.awaitAll().flatten()
+    } else {
+        emptyList()
+    }
+    (firstHop + secondHop)
+        .filterNot { isStrangerEdit(it, seed) }
+        .distinctBy { it.videoId }
+}
+
+private fun filterWaveCandidates(
+    candidates: List<Song>,
+    existing: List<Song>,
+    disliked: List<Song>,
+    recentServed: WaveMemory.Served,
+    limit: Int,
+): List<Song> {
+    val strict = candidates.asSequence()
+        .filterNot { TrackRatingStore.isDisliked(it, disliked) }
+        .filterNot { c -> existing.any { QueueBuilder.isSameRecording(it, c) } }
+        .filterNot {
+            it.videoId in recentServed.videoIds ||
+                PersonalWavePlanner.recordingKey(it) in recentServed.recordings
+        }
+        .distinctBy { PersonalWavePlanner.recordingKey(it) }
+        .take(limit)
+        .toList()
+    if (strict.isNotEmpty()) return strict
+    // Never repeat what is already queued, even when relaxing the long-term window.
+    return candidates.asSequence()
+        .filterNot { TrackRatingStore.isDisliked(it, disliked) }
+        .filterNot { c -> existing.any { QueueBuilder.isSameRecording(it, c) } }
+        .distinctBy { PersonalWavePlanner.recordingKey(it) }
+        .take(limit)
+        .toList()
 }
 
 
@@ -270,28 +579,34 @@ suspend fun loadPersonalWave(
     nowMs: Long = System.currentTimeMillis(),
     /** Build the station even if every row in it played recently — the last resort before a one-seed radio. */
     ignoreRecent: Boolean = false,
+    seedBudget: Int = MAX_PERSONAL_WAVE_SEEDS,
 ): Result<List<Song>> {
     val liked = profile.tracks.filter { it.liked && it.song.videoId.isNotBlank() }
-    if (liked.isEmpty()) return Result.success(emptyList())
+    val baseTracks = liked.ifEmpty {
+        profile.tracks
+            .filter { it.song.videoId.isNotBlank() && it.song.title.isNotBlank() && it.song.artist.isNotBlank() }
+            .sortedByDescending { it.score }
+            .take(30)
+    }
+    if (baseTracks.isEmpty()) return Result.success(emptyList())
 
-    val likedArtists = liked
+    val likedArtists = baseTracks
         .groupBy({ normalizedArtistName(it.song.artist) }, { it })
         .filterKeys { it.isNotEmpty() }
         .mapValues { (_, tracks) -> tracks.size.toDouble() }
 
-    // Rule 12: every press asks a different sample of the liked artists. Taking
-    // the first N likes in the same order was half of why the station never changed.
+    // Rule 12: every press asks a different sample of the taste graph.
+    val candidateSongs = (profile.recentLikes.map { it.song } + baseTracks.sortedByDescending { it.score }.map { it.song })
+        .filter { it.videoId.isNotBlank() && it.title.isNotBlank() && it.artist.isNotBlank() }
+        .distinctBy { normalizedArtistName(it.artist) }
     val seeds = PersonalWavePlanner.rotateSeeds(
-        candidates = (profile.recentLikes.map { it.song } + liked.sortedByDescending { it.score }.map { it.song })
-            .filter { it.videoId.isNotBlank() && it.title.isNotBlank() && it.artist.isNotBlank() }
-            .distinctBy { normalizedArtistName(it.artist) }
-            .map { song ->
-                PersonalWavePlanner.SeedCandidate(
-                    song = song,
-                    weight = 1.0 + (likedArtists[normalizedArtistName(song.artist)] ?: 0.0),
-                )
-            },
-        limit = MAX_PERSONAL_WAVE_SEEDS,
+        candidates = candidateSongs.map { song ->
+            PersonalWavePlanner.SeedCandidate(
+                song = song,
+                weight = 1.0 + (likedArtists[normalizedArtistName(song.artist)] ?: 0.0),
+            )
+        },
+        limit = seedBudget.coerceAtLeast(1),
         random = random,
     )
     if (seeds.isEmpty()) return Result.success(emptyList())
@@ -302,10 +617,7 @@ suspend fun loadPersonalWave(
         .filter { it.isNotEmpty() }
         .toSet()
 
-    // Rule 11: a station is what comes next, not a replay. What an earlier press
-    // served, what the player has played since, and what is still sitting in the
-    // queue are all out — that is the whole difference between "my wave" and
-    // "the same forty tracks in a circle".
+    // Rule 11: exclude tracks in the active N-track dedup window, recent plays, and live queue.
     val served = WaveMemory.recentlyServed(nowMs)
     val playedRecently = profile.tracks.filter { track ->
         val at = track.lastPlayedAtMs ?: 0L
@@ -322,19 +634,40 @@ suspend fun loadPersonalWave(
         exclude.forEach { add(PersonalWavePlanner.recordingKey(it)) }
     }
 
-    // Asked once per pass: the rotor's answer is a queue, not a per-seed query.
-    var personalWaveAsked = false
+    // Fetch Yandex My Wave once and every seed's fallback radio in parallel so
+    // absent/blocked networks complete in ~2-3s instead of stalling sequentially.
+    val (personalRotor, prefetchedRadios) = coroutineScope {
+        val rotorDeferred = async {
+            runCatching { SourceRadio.yandexPersonalWave(WAVE_RADIO_PER_SOURCE) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
+        }
+        val semaphore = Semaphore(WAVE_FETCH_CONCURRENCY)
+        val radioJobs = seeds.mapIndexed { index, seed ->
+            async {
+                semaphore.withPermit {
+                    val rows = withTimeoutOrNull(4_500L) {
+                        val videoId = youtubeSeedFor(seed)
+                        val fromYouTube = videoId
+                            ?.let { youTubeRadio(it, preferVideo = seed.isVideo) }
+                            .orEmpty()
+                        fromYouTube.ifEmpty { SourceRadio.related(seed, WAVE_RADIO_PER_SOURCE) }
+                    }.orEmpty()
+                    index to rows
+                }
+            }
+        }
+        val rotor = rotorDeferred.await()
+        val fetched = radioJobs.awaitAll().toMap()
+        rotor to fetched
+    }
+
     val plan = PersonalWavePlanner.plan(
         input = PersonalWavePlanner.Input(
             seeds = seeds.map { PersonalWavePlanner.Seed(it, liked = true) },
             likedRecordings = liked.mapTo(HashSet()) { PersonalWavePlanner.recordingKey(it.song) },
             likedArtists = likedArtists,
             historyArtists = historyArtists,
-            // One thumb-down is a verdict on one track, not on the act: the
-            // planner bans a disliked recording on its own, and an artist only
-            // once the likes are a pattern. Desagreeing with a single song used
-            // to take the whole artist out of the station, which is a much
-            // bigger statement than the button makes.
             dislikedArtists = disliked
                 .groupingBy { normalizedArtistName(it.artist) }
                 .eachCount()
@@ -347,30 +680,43 @@ suspend fun loadPersonalWave(
             random = random,
         ),
         radio = { seed ->
-            val personal = if (personalWaveAsked) {
-                emptyList()
+            val idx = seeds.indexOf(seed)
+            val radioRows = prefetchedRadios[idx].orEmpty()
+            if (idx == 0 && personalRotor.isNotEmpty()) {
+                (personalRotor + radioRows).distinctBy { it.videoId }
             } else {
-                personalWaveAsked = true
-                SourceRadio.yandexPersonalWave(WAVE_RADIO_PER_SOURCE)
-            }
-            if (personal.isNotEmpty()) {
-                personal
-            } else {
-                val videoId = youtubeSeedFor(seed)
-                val fromYouTube = videoId
-                    ?.let { youTubeRadio(it, preferVideo = seed.isVideo) }
-                    .orEmpty()
-                // Same rule as the queue's autoplay: a station that can only
-                // come from YouTube is a station a blocked network does not have.
-                fromYouTube.ifEmpty { SourceRadio.related(seed, WAVE_RADIO_PER_SOURCE) }
+                radioRows
             }
         },
     )
-    WaveMemory.remember(plan.picks.map { it.song }, nowMs)
+
+    val pickedSongs = plan.picks.map { it.song }.toMutableList()
+    if (pickedSongs.size < minOf(6, limit)) {
+        // Thin profile (e.g. only 1-2 seeds so multi-radio consensus < 2): supplement
+        // cleanly from gathered radios while keeping dedup, disliked & artist caps intact.
+        val allGathered = (personalRotor + prefetchedRadios.values.flatten())
+            .filterNot {
+                !ignoreRecent && (
+                    it.videoId in recentVideoIds ||
+                        PersonalWavePlanner.recordingKey(it) in recentRecordings
+                    )
+            }
+            .distinctBy { it.videoId }
+        pickedSongs += QueueBuilder.extend(
+            existing = exclude.toList() + pickedSongs,
+            candidates = allGathered,
+            limit = (limit - pickedSongs.size).coerceAtLeast(0),
+            preferVideos = false,
+            excluded = disliked,
+            seedSong = seeds.firstOrNull(),
+        )
+    }
+
+    WaveMemory.remember(pickedSongs, nowMs)
     TrackLog.d(
         "Playa",
-        "wave: ${plan.seedsAsked.size} seeds asked, ${plan.picks.size} picked, " +
+        "wave: ${plan.seedsAsked.size} seeds asked (parallel), ${pickedSongs.size} picked, " +
             "${plan.rejects.size} rejected, ${recentVideoIds.size} recent ids skipped",
     )
-    return Result.success(plan.picks.map { it.song })
+    return Result.success(pickedSongs)
 }

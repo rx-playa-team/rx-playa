@@ -153,6 +153,7 @@ internal fun TopPicksShelf(
     /** The card, and the title it was showing — the station's name for the queue. */
     onClick: (TopPick, String) -> Unit,
     onLongPress: ((TopPick) -> Unit)?,
+    viewportWidth: Dp? = null,
 ) {
     val rowState = rememberLazyListState()
     // Which cards turned out to have a clip, by index, and which one plays.
@@ -166,8 +167,8 @@ internal fun TopPicksShelf(
     }
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(stringResource(Res.string.top_picks_for_you))
-        BoxWithConstraints {
-            val cardWidth = topPickWidth(maxWidth)
+        val renderRow: @Composable (Dp) -> Unit = { availableWidth ->
+            val cardWidth = topPickWidth(availableWidth)
             PausedWhileScrolling(rowState) {
                 ShelfRow(
                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -193,16 +194,21 @@ internal fun TopPicksShelf(
                 }
             }
         }
+        if (viewportWidth != null) {
+            renderRow(viewportWidth)
+        } else {
+            BoxWithConstraints { renderRow(maxWidth) }
+        }
     }
 }
 
 /** Stands in for the row while it is being built, at the same size, so the feed doesn't jump. */
-fun LazyListScope.topPicksSkeleton() {
+fun LazyListScope.topPicksSkeleton(viewportWidth: Dp? = null) {
     item(key = "skeleton:top-picks") {
         Column(feedItem().padding(bottom = 26.dp)) {
             SectionHeaderSkeleton()
-            BoxWithConstraints {
-                val cardWidth = topPickWidth(maxWidth)
+            val renderRow: @Composable (Dp) -> Unit = { availableWidth ->
+                val cardWidth = topPickWidth(availableWidth)
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -215,6 +221,11 @@ fun LazyListScope.topPicksSkeleton() {
                         )
                     }
                 }
+            }
+            if (viewportWidth != null) {
+                renderRow(viewportWidth)
+            } else {
+                BoxWithConstraints { renderRow(maxWidth) }
             }
         }
     }

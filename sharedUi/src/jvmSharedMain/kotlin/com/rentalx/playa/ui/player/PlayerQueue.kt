@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.snapshotFlow
@@ -350,9 +351,7 @@ internal fun InlineQueue(
                         QueueHeading(
                             title = stringResource(Res.string.next_in_queue),
                             modifier = Modifier.padding(top = 16.dp, bottom = 6.dp).then(queueMotion()),
-                        ) {
-                            QueueClearButton(MaterialTheme.typography.labelLarge, controlsLocked, onClear)
-                        }
+                        )
                     }
                     queueSection(tracks.user, QueueSection.USER, drag, controlsLocked, onJumpTo, onRemove)
                 }
@@ -506,6 +505,7 @@ private fun AutoplayHeading(hasTracks: Boolean, modifier: Modifier = Modifier) {
  */
 private val QUEUE_EDGE_SCROLL_ZONE = 40.dp
 private val QUEUE_EDGE_SCROLL_SPEED = 340.dp
+private const val AWAITING_SWAP_TIMEOUT_NANOS = 350_000_000L
 
 /**
  * The pace, in pixels a second, to scroll a list at while a row occupying
@@ -548,7 +548,7 @@ private fun rememberQueueDrag(
     onActiveChange: (Boolean) -> Unit,
 ): QueueDrag {
     val drag = remember(listState) { QueueDrag(listState) }
-    drag.tracks = tracks
+    drag.updateTracks(tracks)
     drag.onMove = onMove
     drag.onActiveChange = onActiveChange
     with(LocalDensity.current) {
@@ -619,6 +619,33 @@ private class QueueDrag(private val listState: LazyListState) {
 
     /** Where the last swap sent will put the row, until the list shows it there. */
     private var awaiting: Int? = null
+    private var awaitingTargetKey: Any? = null
+    private var awaitingUntilNanos = 0L
+
+    fun updateTracks(newTracks: QueueTracks) {
+        val oldTracks = tracks
+        tracks = newTracks
+        val currentHeld = held ?: return
+        val stillInSection = newTracks[section].any { it.key == currentHeld.key }
+        if (!stillInSection) {
+            // Track transition moved or removed the held row: release cleanly.
+            end(currentHeld.key)
+            return
+        }
+        if (awaiting != null &&
+            (oldTracks.history.size != newTracks.history.size ||
+                oldTracks.nowPlaying?.key != newTracks.nowPlaying?.key ||
+                oldTracks[section].size != newTracks[section].size)
+        ) {
+            clearAwaiting()
+        }
+    }
+
+    private fun clearAwaiting() {
+        awaiting = null
+        awaitingTargetKey = null
+        awaitingUntilNanos = 0L
+    }
 
     fun start(key: String, section: QueueSection) {
         val track = tracks[section].firstOrNull { it.key == key } ?: return
@@ -627,7 +654,7 @@ private class QueueDrag(private val listState: LazyListState) {
         heldSize = item.size
         heldCenter = item.offset + item.size / 2f
         heldTop = item.offset.toFloat()
-        awaiting = null
+        clearAwaiting()
         held = track
         onActiveChange(true)
     }
@@ -639,7 +666,7 @@ private class QueueDrag(private val listState: LazyListState) {
     fun end(key: String) {
         if (held?.key != key) return
         held = null
-        awaiting = null
+        clearAwaiting()
         setAutoScroll(0f)
         onActiveChange(false)
     }
@@ -670,10 +697,13 @@ private class QueueDrag(private val listState: LazyListState) {
         aimAutoScroll(top, key, rows)
 
         // A swap already sent but not laid out yet — deciding another off the
-        // old layout would send the same one twice.
-        awaiting?.let {
-            if (dragged.index != it) return
-            awaiting = null
+        // old layout would send the same one twice. Clear if landed, target
+        // disappeared, or the swap timed out across a transition.
+        awaiting?.let { expectedIndex ->
+            val targetGone = awaitingTargetKey?.let { tKey -> items.none { it.key == tKey } } == true
+            val timedOut = System.nanoTime() >= awaitingUntilNanos
+            if (dragged.index != expectedIndex && !targetGone && !timedOut) return
+            clearAwaiting()
         }
         val target = items
             .filter { item -> item.key != key && rows.any { it.key == item.key } }
@@ -691,6 +721,8 @@ private class QueueDrag(private val listState: LazyListState) {
         val to = rows.firstOrNull { it.key == target.key }?.timelineIndex ?: return
         onMove(from, to)
         awaiting = target.index
+        awaitingTargetKey = target.key
+        awaitingUntilNanos = System.nanoTime() + AWAITING_SWAP_TIMEOUT_NANOS
     }
 
     /** Only while there's a row that way to trade with, and list left to scroll. */
@@ -752,28 +784,34 @@ private fun InlineQueueRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (draggable) {
-            Icon(
-                Icons.Rounded.DragHandle,
-                contentDescription = stringResource(Res.string.drag_to_reorder),
-                tint = Color.White.copy(alpha = 0.4f),
+            val currentOnDragStart by rememberUpdatedState(onDragStart)
+            val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+            val currentOnDrag by rememberUpdatedState(onDrag)
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(20.dp)
-                    // The glyph sits well inset in its own box; this pulls it
-                    // back to the row's edge.
+                    .size(28.dp)
                     .offset(x = (-4).dp)
                     .pointerInput(Unit) {
                         detectDragGestures(
-                            onDragStart = { onDragStart() },
-                            onDragEnd = { onDragEnd() },
-                            onDragCancel = { onDragEnd() },
+                            onDragStart = { currentOnDragStart() },
+                            onDragEnd = { currentOnDragEnd() },
+                            onDragCancel = { currentOnDragEnd() },
                             onDrag = { change, amount ->
                                 change.consume()
-                                onDrag(amount.y)
+                                currentOnDrag(amount.y)
                             },
                         )
                     },
-            )
-            Spacer(Modifier.width(4.dp))
+            ) {
+                Icon(
+                    Icons.Rounded.DragHandle,
+                    contentDescription = stringResource(Res.string.drag_to_reorder),
+                    tint = Color.White.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(2.dp))
         }
         AsyncImage(
             model = rememberRemoteArtworkUrl(song),

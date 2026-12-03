@@ -55,7 +55,7 @@ fun clearSpotifyWebSession() {
             ?.filter { it.isNotEmpty() }
             .orEmpty()
         for (name in names) {
-            val expired = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+            val expired = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Secure"
             cookies.setCookie(url, expired)
             cookies.setCookie(url, "$expired; Domain=.spotify.com")
         }

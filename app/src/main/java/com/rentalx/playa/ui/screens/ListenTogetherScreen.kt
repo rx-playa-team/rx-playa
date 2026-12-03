@@ -162,7 +162,7 @@ fun ListenTogetherScreen(
     // Hoisted so a sheet can be *animated* away rather than dropped out of the
     // composition, which is the only way one sheet can hand over to another:
     // see the invite that follows a create.
-    val sheetState = rememberModalBottomSheetState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     /**
      * Hands the create sheet over to the invite sheet, with the party page
@@ -506,7 +506,14 @@ fun ListenTogetherScreen(
         } else {
             InAParty(
                 state = state,
-                onCopy = { clipboard.setText(AnnotatedString(state.code.orEmpty())) },
+                onCopy = {
+                    clipboard.setText(AnnotatedString(state.code.orEmpty()))
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.copy_code),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
                 onShare = { sheet = PartySheet.Invite },
                 onShareLink = shareInvite,
                 onLeave = { scope.launch { ListenTogether.leaveParty() } },
@@ -894,9 +901,21 @@ private fun InAParty(
                     )
                     Text(stringResource(R.string.listen_together_host_controls), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(onClick = { onSetCapacity(state.maxMembers - 1) }, enabled = state.maxMembers > maxOf(2, state.members.size)) { Text("−", color = MaterialTheme.colorScheme.onSurface) }
+                val canDecrease = state.maxMembers > maxOf(2, state.members.size)
+                val canIncrease = state.maxMembers < 10
+                TextButton(onClick = { onSetCapacity(state.maxMembers - 1) }, enabled = canDecrease) {
+                    Text(
+                        "−",
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canDecrease) 1f else 0.38f),
+                    )
+                }
                 Text("${state.maxMembers}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(28.dp), textAlign = TextAlign.Center)
-                TextButton(onClick = { onSetCapacity(state.maxMembers + 1) }, enabled = state.maxMembers < 10) { Text("+", color = MaterialTheme.colorScheme.onSurface) }
+                TextButton(onClick = { onSetCapacity(state.maxMembers + 1) }, enabled = canIncrease) {
+                    Text(
+                        "+",
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canIncrease) 1f else 0.38f),
+                    )
+                }
             }
             RowDivider()
             SettingsRow(
@@ -1052,6 +1071,7 @@ private fun MemberRow(member: PartyMember, isYou: Boolean, canKick: Boolean = fa
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = member.displayName,
+                    modifier = Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,

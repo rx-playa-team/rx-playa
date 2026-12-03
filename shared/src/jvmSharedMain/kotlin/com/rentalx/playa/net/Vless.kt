@@ -1,10 +1,14 @@
 package com.rentalx.playa.net
 
+import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketAddress
 import java.net.URI
+import java.nio.channels.SocketChannel
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -94,32 +98,59 @@ object Vless {
 
     /** Opens a tunnel to [targetHost]:[targetPort] through [endpoint]. */
     fun connect(endpoint: VlessEndpoint, targetHost: String, targetPort: Int): Socket {
+        var plain: Socket? = null
         var socket: Socket? = null
         try {
-            socket = if (endpoint.tls) {
-                val plain = Socket()
-                plain.connect(InetSocketAddress(endpoint.host, endpoint.port), 15_000)
-                plain.soTimeout = 15_000
+            val raw = Socket().also { plain = it; socket = it }
+            raw.connect(InetSocketAddress(endpoint.host, endpoint.port), 15_000)
+            val connected: Socket = if (endpoint.tls) {
+                raw.soTimeout = 15_000
                 val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                val secure = factory.createSocket(plain, endpoint.sni ?: endpoint.host, endpoint.port, true) as SSLSocket
+                val sniHost = endpoint.sni ?: endpoint.host
+                val secure = factory.createSocket(raw, sniHost, endpoint.port, true) as SSLSocket
+                socket = secure
                 val parameters = secure.sslParameters
-                parameters.serverNames = listOf(SNIHostName(endpoint.sni ?: endpoint.host))
+                parameters.serverNames = listOf(SNIHostName(sniHost))
+                parameters.endpointIdentificationAlgorithm = "HTTPS"
                 secure.sslParameters = parameters
                 secure.startHandshake()
                 secure
             } else {
-                Socket().apply {
-                    connect(InetSocketAddress(endpoint.host, endpoint.port), 15_000)
-                }
+                raw
             }
             val header = requestHeader(endpoint, targetHost, targetPort)
-            val out: OutputStream = socket.getOutputStream()
+            val out: OutputStream = connected.getOutputStream()
             out.write(header)
             out.flush()
-            return socket
+            return VlessSocket(connected)
         } catch (failure: Throwable) {
             runCatching { socket?.close() }
+            if (plain !== socket) runCatching { plain?.close() }
             throw failure
+        }
+    }
+
+    /**
+     * Wraps [input] so the VLESS response header (version `0x00`, 1-byte addon
+     * length, and that many addon bytes) is stripped lazily on the first read.
+     */
+    fun responseInputStream(input: InputStream): InputStream = VlessResponseInputStream(input)
+
+    /** Reads and validates the VLESS server response header from [input]. */
+    internal fun stripResponseHeader(input: InputStream) {
+        val version = input.read()
+        if (version < 0) throw IOException("VLESS response truncated before version")
+        if (version != 0x00) throw IOException("Unsupported VLESS response version: $version")
+        val addonLen = input.read()
+        if (addonLen < 0) throw IOException("VLESS response truncated before addon length")
+        var remaining = addonLen
+        if (remaining > 0) {
+            val scratch = ByteArray(minOf(remaining, 256))
+            while (remaining > 0) {
+                val read = input.read(scratch, 0, minOf(remaining, scratch.size))
+                if (read < 0) throw IOException("VLESS response truncated in addons")
+                remaining -= read
+            }
         }
     }
 
@@ -141,6 +172,7 @@ object Vless {
             ipv6 != null -> byteArrayOf(0x03) + ipv6
             else -> {
                 val bytes = address.toByteArray(Charsets.UTF_8)
+                require(bytes.size <= 255) { "Target host exceeds 255 bytes: ${bytes.size}" }
                 byteArrayOf(0x02, bytes.size.toByte()) + bytes
             }
         }
@@ -193,4 +225,87 @@ object Vless {
 
     private fun decodeComponent(value: String): String =
         runCatching { java.net.URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+
+    private class VlessResponseInputStream(private val raw: InputStream) : InputStream() {
+        @Volatile
+        private var headerStripped = false
+
+        private fun ensureHeaderStripped() {
+            if (headerStripped) return
+            synchronized(this) {
+                if (!headerStripped) {
+                    stripResponseHeader(raw)
+                    headerStripped = true
+                }
+            }
+        }
+
+        override fun read(): Int {
+            ensureHeaderStripped()
+            return raw.read()
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            ensureHeaderStripped()
+            return raw.read(b, off, len)
+        }
+
+        override fun available(): Int = if (headerStripped) raw.available() else 0
+
+        override fun close() = raw.close()
+    }
+
+    /**
+     * Delegates every socket operation to [delegate] while wrapping
+     * [getInputStream] in [VlessResponseInputStream] once.
+     */
+    private class VlessSocket(private val delegate: Socket) : Socket() {
+        private val wrappedInput: InputStream by lazy {
+            VlessResponseInputStream(delegate.getInputStream())
+        }
+
+        override fun getInputStream(): InputStream = wrappedInput
+        override fun getOutputStream(): OutputStream = delegate.getOutputStream()
+        override fun close() = delegate.close()
+        override fun shutdownInput() = delegate.shutdownInput()
+        override fun shutdownOutput() = delegate.shutdownOutput()
+        override fun isClosed(): Boolean = delegate.isClosed
+        override fun isConnected(): Boolean = delegate.isConnected
+        override fun isBound(): Boolean = delegate.isBound
+        override fun isInputShutdown(): Boolean = delegate.isInputShutdown
+        override fun isOutputShutdown(): Boolean = delegate.isOutputShutdown
+        override fun setSoTimeout(timeout: Int) { delegate.soTimeout = timeout }
+        override fun getSoTimeout(): Int = delegate.soTimeout
+        override fun setTcpNoDelay(on: Boolean) { delegate.tcpNoDelay = on }
+        override fun getTcpNoDelay(): Boolean = delegate.tcpNoDelay
+        override fun setKeepAlive(on: Boolean) { delegate.keepAlive = on }
+        override fun getKeepAlive(): Boolean = delegate.keepAlive
+        override fun setSoLinger(on: Boolean, linger: Int) = delegate.setSoLinger(on, linger)
+        override fun getSoLinger(): Int = delegate.soLinger
+        override fun setSendBufferSize(size: Int) { delegate.sendBufferSize = size }
+        override fun getSendBufferSize(): Int = delegate.sendBufferSize
+        override fun setReceiveBufferSize(size: Int) { delegate.receiveBufferSize = size }
+        override fun getReceiveBufferSize(): Int = delegate.receiveBufferSize
+        override fun setOOBInline(on: Boolean) { delegate.oobInline = on }
+        override fun getOOBInline(): Boolean = delegate.oobInline
+        override fun sendUrgentData(data: Int) = delegate.sendUrgentData(data)
+        override fun setTrafficClass(tc: Int) { delegate.trafficClass = tc }
+        override fun getTrafficClass(): Int = delegate.trafficClass
+        override fun setReuseAddress(on: Boolean) { delegate.reuseAddress = on }
+        override fun getReuseAddress(): Boolean = delegate.reuseAddress
+        override fun setPerformancePreferences(connectionTime: Int, latency: Int, bandwidth: Int) =
+            delegate.setPerformancePreferences(connectionTime, latency, bandwidth)
+        override fun getInetAddress(): InetAddress = delegate.inetAddress
+        override fun getLocalAddress(): InetAddress = delegate.localAddress
+        override fun getPort(): Int = delegate.port
+        override fun getLocalPort(): Int = delegate.localPort
+        override fun getRemoteSocketAddress(): SocketAddress = delegate.remoteSocketAddress
+        override fun getLocalSocketAddress(): SocketAddress = delegate.localSocketAddress
+        override fun getChannel(): SocketChannel? = delegate.channel
+        override fun connect(endpoint: SocketAddress) = delegate.connect(endpoint)
+        override fun connect(endpoint: SocketAddress, timeout: Int) = delegate.connect(endpoint, timeout)
+        override fun bind(bindpoint: SocketAddress?) = delegate.bind(bindpoint)
+        override fun toString(): String = delegate.toString()
+    }
 }

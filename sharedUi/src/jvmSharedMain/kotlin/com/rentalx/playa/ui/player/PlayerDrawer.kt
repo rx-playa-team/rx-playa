@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,6 +37,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,6 +107,8 @@ fun PlayerDrawer(
     modifier: Modifier = Modifier,
     /** Air between the title and whatever the drawer opens with. */
     titleGap: Dp = 14.dp,
+    /** False gives an opaque dark surface so bright art or lyrics never bleed behind dense controls. */
+    translucent: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -139,8 +143,10 @@ fun PlayerDrawer(
     // Where it is not, the connection is left off entirely and the drawer
     // answers to its own drag alone, because a scroll leftover means something
     // else there and must not be read as a pull.
+    val currentHeight by rememberUpdatedState(height)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     val dismissOnRelease: () -> Unit = {
-        if (height > 0 && drag > height * DISMISS_DRAG_FRACTION) onDismiss() else drag = 0f
+        if (currentHeight > 0 && drag > currentHeight * DISMISS_DRAG_FRACTION) currentOnDismiss() else drag = 0f
     }
     val drawerScroll = remember {
         object : NestedScrollConnection {
@@ -213,6 +219,9 @@ fun PlayerDrawer(
                     // material over the player — its own where the player is
                     // recorded for it, else the same look through the haze.
                     when {
+                        !translucent -> Modifier
+                            .background(MenuFrostDark)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.08f), DRAWER_SHAPE)
                         reduceDynamicBlur -> Modifier.background(MenuFrostDark)
                         frost != null -> with(frost) {
                             Modifier.frostPanel(DRAWER_SHAPE, MenuFrostDark.copy(alpha = MENU_FROST_ALPHA))
@@ -229,7 +238,7 @@ fun PlayerDrawer(
                 // Upward drag is clamped to zero rather than followed: there is
                 // nothing above the drawer to reveal.
                 .then(if (drawerFollowsListScroll) Modifier.nestedScroll(drawerScroll) else Modifier)
-                .pointerInput(height) {
+                .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onDragEnd = dismissOnRelease,
                         onDragCancel = { drag = 0f },

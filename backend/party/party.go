@@ -363,21 +363,22 @@ func (p *PlaybackState) AddUpcoming(memberId *string, tracks []*Track, playNext 
 }
 
 func (p *PlaybackState) RemoveUpcoming(memberId *string, videoId string) bool {
+	start := p.QueueIndex + 1
+	if start < 0 {
+		start = 0
+	}
 	match := -1
-	for i, item := range p.Queue {
-		if item.VideoId == videoId {
+	for i := start; i < len(p.Queue); i++ {
+		if p.Queue[i].VideoId == videoId {
 			match = i
 			break
 		}
 	}
-	if match == -1 || match == p.QueueIndex {
+	if match == -1 {
 		return false
 	}
 
 	p.Queue = append(p.Queue[:match], p.Queue[match+1:]...)
-	if p.QueueIndex > match {
-		p.QueueIndex--
-	}
 	p.touchQueue(memberId)
 	return true
 }
@@ -400,9 +401,13 @@ func (p *PlaybackState) ClearUpcoming(memberId *string) bool {
 
 func (p *PlaybackState) MoveUpcoming(memberId *string, fromIdx, toIdx int, videoId string) bool {
 	if videoId != "" {
+		start := p.QueueIndex + 1
+		if start < 0 {
+			start = 0
+		}
 		match := -1
-		for i, item := range p.Queue {
-			if item.VideoId == videoId {
+		for i := start; i < len(p.Queue); i++ {
+			if p.Queue[i].VideoId == videoId {
 				match = i
 				break
 			}
@@ -888,26 +893,45 @@ func (s *PartyStore) All() []*Party {
 }
 
 func (s *PartyStore) Sweep(now int64) []*Party {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	type entry struct {
+		code  string
+		party *Party
+	}
+	s.mu.RLock()
+	snapshot := make([]entry, 0, len(s.parties))
+	for code, party := range s.parties {
+		snapshot = append(snapshot, entry{code: code, party: party})
+	}
+	s.mu.RUnlock()
 
 	var changed []*Party
-	for code, party := range s.parties {
-		party.Lock()
-		gone := party.ExpiredMembers(now)
+	var expiredEntries []entry
+	for _, e := range snapshot {
+		e.party.Lock()
+		gone := e.party.ExpiredMembers(now)
 		for _, m := range gone {
-			party.Remove(m.MemberId)
+			e.party.Remove(m.MemberId)
 		}
-		expired := party.IsExpired(now)
-		party.Unlock()
+		expired := e.party.IsExpired(now)
+		e.party.Unlock()
 
 		if expired {
-			delete(s.parties, code)
+			expiredEntries = append(expiredEntries, e)
 			continue
 		}
 		if len(gone) > 0 {
-			changed = append(changed, party)
+			changed = append(changed, e.party)
 		}
+	}
+
+	if len(expiredEntries) > 0 {
+		s.mu.Lock()
+		for _, e := range expiredEntries {
+			if s.parties[e.code] == e.party {
+				delete(s.parties, e.code)
+			}
+		}
+		s.mu.Unlock()
 	}
 	return changed
 }

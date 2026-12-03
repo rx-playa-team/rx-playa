@@ -245,7 +245,7 @@
     <string name="spatial_audio_subtitle">Расширяет стереодорожки для более глубокого погружения</string>
     <string name="spatial_audio_atmos_subtitle">Приостановлено для этого трека — Dolby Atmos уже пространственный</string>
     <string name="animated_cover_cellular">Воспроизводить анимированную обложку через мобильные данные</string>
-    <string name="replay">Replay</string>
+    <string name="replay">Итоги</string>
     <string name="replay_subtitle">Ваши любимые песни, исполнители, альбомы и жанры</string>
     <string name="work_out_genres">Определять жанры</string>
     <string name="export_data">Экспорт данных</string>
@@ -541,7 +541,7 @@
     <string name="pause_countdown">%1$s до паузы</string>
     <string name="play_to_preview">Воспроизведите что-нибудь, чтобы заполнить предпросмотр.</string>
     <string name="playlist_name">Название плейлиста</string>
-    <string name="presence">Presence</string>
+    <string name="presence">Статус</string>
     <string name="preview">Предпросмотр</string>
     <string name="prioritize_syllable_lyrics">Приоритизировать текст по слогам</string>
     <string name="prioritize_syllable_lyrics_subtitle">Продолжать поиск после нахождения совпадения по строкам, чтобы найти текст по словам</string>
@@ -1140,6 +1140,7 @@
     <string name="source_unrecognised">RX Playa не удалось распознать ссылку</string>
 
     <string name="start_radio">Запустить радио</string>
+    <string name="start_track_wave">Запустить волну по треку</string>
 
     <string name="subscribe">Подписаться</string>
 
@@ -1158,15 +1159,15 @@
     <string name="use_this_profile">Использовать этот профиль</string>
 
 
-    <string name="lyrics_offset">Lyrics offset</string>
+    <string name="lyrics_offset">Сдвиг текста</string>
 
 
 
 
 
-    <string name="auto_quick_picks">Quick picks</string>
+    <string name="auto_quick_picks">Быстрый выбор</string>
 
-    <string name="auto_recents">Recent</string>
+    <string name="auto_recents">Недавние</string>
 
     <string name="favorites_tab">Любимое</string>
     <string name="auto_liked">Любимое</string>
@@ -1175,11 +1176,11 @@
 
     <string name="auto_login_subtitle">Откройте RX Playa на телефоне, чтобы войти</string>
 
-    <string name="auto_empty_recents_title">No recent songs</string>
+    <string name="auto_empty_recents_title">Нет недавних треков</string>
 
     <string name="auto_empty_recents_subtitle">Здесь появятся песни, которые вы играете</string>
 
-    <string name="auto_empty_quick_picks_title">No suggestions</string>
+    <string name="auto_empty_quick_picks_title">Нет рекомендаций</string>
 
     <string name="auto_empty_quick_picks_subtitle">Проверьте соединение и попробуйте снова</string>
 
@@ -1191,17 +1192,17 @@
 
     <string name="auto_empty_liked_subtitle">Нажмите звезду у трека, чтобы добавить его в любимое</string>
 
-    <string name="auto_empty_offline_title">No offline songs</string>
+    <string name="auto_empty_offline_title">Нет офлайн-треков</string>
 
     <string name="auto_empty_offline_subtitle">Скачайте песни на телефон, чтобы слушать здесь</string>
 
-    <string name="auto_unavailable_title">Content unavailable</string>
+    <string name="auto_unavailable_title">Контент недоступен</string>
 
     <string name="auto_unavailable_subtitle">Откройте папку заново и попробуйте ещё раз</string>
 
-    <string name="settings_search_hint">Search settings</string>
+    <string name="settings_search_hint">Поиск по настройкам</string>
 
-    <string name="settings_search_empty">No settings match “%1$s”</string>
+    <string name="settings_search_empty">Ничего не найдено по запросу «%1$s»</string>
 
 
     <string name="smart_version_alignment">Умное выравнивание аудио</string>
@@ -1209,33 +1210,33 @@
 
     <string name="equalizer_footer">Меняет звук внутри RX Playa, до того как он попадёт в систему.</string>
 
-    <string name="equalizer_dynamic">Dynamic</string>
+    <string name="equalizer_dynamic">Динамический</string>
 
-    <string name="equalizer_manual">Manual</string>
+    <string name="equalizer_manual">Вручную</string>
 
-    <string name="equalizer_tone">Tone</string>
+    <string name="equalizer_tone">Тон</string>
 
-    <string name="equalizer_tilt">Tilt</string>
+    <string name="equalizer_tilt">Наклон</string>
 
-    <string name="equalizer_contour">Contour</string>
+    <string name="equalizer_contour">Контур</string>
 
-    <string name="equalizer_broad">Broad</string>
+    <string name="equalizer_broad">Широкий</string>
 
-    <string name="equalizer_focused">Focused</string>
+    <string name="equalizer_focused">Точечный</string>
 
     <string name="equalizer_broad_footer">Влево - теплее, вправо - ярче; вниз убирает середину, вверх выводит её вперёд. Широкий берёт сразу большие участки спектра.</string>
 
     <string name="equalizer_focused_footer">Влево - теплее, вправо - ярче; вниз убирает середину, вверх выводит её вперёд. Точный двигает узкие участки, поэтому меньше меняет вокруг.</string>
 
-    <string name="equalizer_preset">Preset</string>
+    <string name="equalizer_preset">Пресет</string>
 
-    <string name="equalizer_bands">Bands</string>
+    <string name="equalizer_bands">Полосы</string>
 
     <string name="equalizer_bands_footer">Сдвинутая полоса выходит из пресета, и кривая становится вашей.</string>
 
-    <string name="equalizer_reset">Reset all bands</string>
+    <string name="equalizer_reset">Сбросить все полосы</string>
 
-    <string name="equalizer_balance">Balance</string>
+    <string name="equalizer_balance">Баланс</string>
 
     <string name="equalizer_balance_left">L</string>
 
@@ -1246,123 +1247,123 @@
     <string name="equalizer_bitstream_subtitle">Этот трек передаётся на выход без декодирования</string>
     <string name="equalizer_bitstream_footer">Эквалайзер работает с декодированным звуком. Этот трек передаётся битстримом, и декодирует его ваше устройство, поэтому здесь нет сэмплов для обработки.</string>
 
-    <string name="system_equalizer">System equalizer</string>
+    <string name="system_equalizer">Системный эквалайзер</string>
 
     <string name="system_equalizer_subtitle">Своя панель устройства</string>
 
     <string name="system_equalizer_footer">Работает после эквалайзера RX Playa, на всю аудиосессию. Вместе применяются оба.</string>
 
-    <string name="eq_preset_flat">Flat</string>
+    <string name="eq_preset_flat">Ровный</string>
 
-    <string name="eq_preset_acoustic">Acoustic</string>
+    <string name="eq_preset_acoustic">Акустика</string>
 
-    <string name="eq_preset_bass_boost">Bass boost</string>
+    <string name="eq_preset_bass_boost">Усиление баса</string>
 
-    <string name="eq_preset_bass_cut">Bass cut</string>
+    <string name="eq_preset_bass_cut">Ослабление баса</string>
 
-    <string name="eq_preset_vocal">Vocal</string>
+    <string name="eq_preset_vocal">Вокал</string>
 
-    <string name="eq_preset_treble_boost">Treble boost</string>
+    <string name="eq_preset_treble_boost">Усиление высоких</string>
 
-    <string name="eq_preset_treble_cut">Treble cut</string>
+    <string name="eq_preset_treble_cut">Ослабление высоких</string>
 
-    <string name="eq_preset_loudness">Loudness</string>
+    <string name="eq_preset_loudness">Тонкомпенсация</string>
 
-    <string name="eq_preset_spoken_word">Spoken word</string>
+    <string name="eq_preset_spoken_word">Речь</string>
 
-    <string name="eq_preset_electronic">Electronic</string>
+    <string name="eq_preset_electronic">Электроника</string>
 
-    <string name="eq_preset_rock">Rock</string>
+    <string name="eq_preset_rock">Рок</string>
 
-    <string name="eq_preset_hip_hop">Hip-hop</string>
+    <string name="eq_preset_hip_hop">Хип-хоп</string>
 
-    <string name="eq_preset_jazz">Jazz</string>
+    <string name="eq_preset_jazz">Джаз</string>
 
-    <string name="eq_preset_classical">Classical</string>
+    <string name="eq_preset_classical">Классика</string>
 
-    <string name="eq_preset_small_speakers">Small speakers</string>
+    <string name="eq_preset_small_speakers">Маленькие динамики</string>
 
-    <string name="eq_preset_late_night">Late night</string>
+    <string name="eq_preset_late_night">Ночной режим</string>
 
-    <string name="eq_preset_custom">Custom</string>
+    <string name="eq_preset_custom">Свой</string>
 
     <string name="translation_language">Язык перевода</string>
 
     <string name="translation_language_description">Язык, на который кнопка перевода переводит текст песни.</string>
 
-    <string name="translation_language_app_default">App language</string>
+    <string name="translation_language_app_default">Язык приложения</string>
 
     <string name="translation_language_subtitle">Как язык приложения</string>
 
-    <string name="search_languages">Search languages</string>
+    <string name="search_languages">Поиск языков</string>
 
-    <string name="no_languages_match">No languages match</string>
+    <string name="no_languages_match">Языки не найдены</string>
 
 
 
-    <string name="audio_pipeline">Audio Pipeline</string>
-    <string name="cast_dialog_title">Cast</string>
+    <string name="audio_pipeline">Аудиотракт</string>
+    <string name="cast_dialog_title">Трансляция</string>
     <string name="cast_dialog_subtitle">Играть на Chromecast или колонке Google Cast</string>
     <string name="cast_searching">Ищу устройства…</string>
     <string name="cast_searching_hint">Телефон и приёмник должны быть в одной сети Wi-Fi.</string>
-    <string name="cast_device_connecting">Connecting…</string>
-    <string name="cast_device_connected">Casting</string>
-    <string name="cast_stop">Stop casting</string>
+    <string name="cast_device_connecting">Подключение…</string>
+    <string name="cast_device_connected">Трансляция</string>
+    <string name="cast_stop">Остановить трансляцию</string>
     <string name="cast_track_unsupported">Этот трек нельзя отправить на приёмник</string>
     <string name="cast_connect_failed">Не удалось подключиться к приёмнику</string>
     <string name="audio_pipeline_subtitle">Путь сигнала в реальном времени, от декодера до выхода</string>
 
-    <string name="pipeline_track_info">Track Info</string>
+    <string name="pipeline_track_info">О треке</string>
 
-    <string name="pipeline_decoder">Decoder</string>
+    <string name="pipeline_decoder">Декодер</string>
 
-    <string name="pipeline_resampler">Resampler</string>
+    <string name="pipeline_resampler">Ресемплер</string>
 
     <string name="pipeline_dsp">DSP</string>
 
-    <string name="pipeline_output_device">Output Device</string>
+    <string name="pipeline_output_device">Устройство вывода</string>
 
-    <string name="pipeline_source">Source</string>
+    <string name="pipeline_source">Источник</string>
 
-    <string name="pipeline_format">Format</string>
+    <string name="pipeline_format">Формат</string>
 
-    <string name="pipeline_bit_depth">Bit Depth</string>
+    <string name="pipeline_bit_depth">Разрядность</string>
 
-    <string name="pipeline_sample_rate">Sample Rate</string>
+    <string name="pipeline_sample_rate">Частота дискретизации</string>
 
-    <string name="pipeline_bitrate">Bitrate</string>
+    <string name="pipeline_bitrate">Битрейт</string>
 
-    <string name="pipeline_channels">Channels</string>
+    <string name="pipeline_channels">Каналы</string>
 
-    <string name="pipeline_decoder_name">Decoder Name</string>
+    <string name="pipeline_decoder_name">Имя декодера</string>
 
-    <string name="pipeline_io_rate">I/O Rate</string>
+    <string name="pipeline_io_rate">Частота В/В</string>
 
-    <string name="pipeline_type">Type</string>
+    <string name="pipeline_type">Тип</string>
 
-    <string name="pipeline_cutoff">Cutoff</string>
+    <string name="pipeline_cutoff">Срез</string>
 
-    <string name="pipeline_quality">Quality</string>
+    <string name="pipeline_quality">Качество</string>
 
-    <string name="pipeline_pcm_format">PCM Format</string>
+    <string name="pipeline_pcm_format">Формат PCM</string>
 
-    <string name="pipeline_eq_preset">EQ Preset</string>
+    <string name="pipeline_eq_preset">Пресет эквалайзера</string>
 
-    <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_stereo_expand">Расширение стерео</string>
 
-    <string name="pipeline_buffers">Buffers</string>
+    <string name="pipeline_buffers">Буферы</string>
 
-    <string name="pipeline_output_api">Output API</string>
+    <string name="pipeline_output_api">API вывода</string>
 
-    <string name="pipeline_device_name">Device Name</string>
+    <string name="pipeline_device_name">Устройство</string>
 
 
 
-    <string name="shared_link">Shared link</string>
+    <string name="shared_link">Общая ссылка</string>
 
-    <string name="song_will_play_next">Song will play next</string>
+    <string name="song_will_play_next">Трек сыграет следующим</string>
 
-    <string name="song_added_to_queue">Song added to queue</string>
+    <string name="song_added_to_queue">Трек добавлен в очередь</string>
     <string name="song_added_to_playlist">Добавлено в плейлист</string>
     <string name="song_already_in_playlist">Уже в плейлисте</string>
     <plurals name="add_to_playlists_count">
@@ -1702,4 +1703,44 @@
     <string name="download_folder_existing_note">Скачанное раньше остаётся на месте.</string>
     <string name="download_folder_reset">Папка по умолчанию</string>
     <string name="download_folder_reset_subtitle">Вернуться в хранилище приложения</string>
+    <string name="font_system">Системный</string>
+    <string name="font_system_subtitle">Шрифт устройства · чистая читаемость</string>
+    <string name="wave_track_status">По треку · %1$s</string>
+    <string name="wave_personal_status">Подбор по вкусу · автодозагрузка</string>
+    <string name="wave_dedup_title">Память повторов волны</string>
+    <string name="wave_dedup_subtitle">Не повторять уже звучавшие треки на этом окне очереди</string>
+    <string name="wave_dedup_value">%1$d треков</string>
+    <string name="wave_refill_title">Порог дозагрузки очереди</string>
+    <string name="wave_refill_subtitle">За сколько треков до конца очереди запрашивать следующую пачку RX Wave</string>
+    <string name="wave_refill_value">за %1$d</string>
+    <string name="glass_quality_title">Режим Жидкого стекла</string>
+    <string name="glass_quality_auto">Авто</string>
+    <string name="glass_quality_full">Макс</string>
+    <string name="glass_quality_lite">Лайт</string>
+    <string name="glass_quality_off">Матовый</string>
+    <string name="glass_quality_tier_full">Рефракция + лёгкое размытие (%1$s)</string>
+    <string name="glass_quality_tier_lite">Рефракция + матовое стекло (%1$s)</string>
+    <string name="glass_quality_tier_fallback">Матовое стекло без GPU-проходов (%1$s)</string>
+    <string name="glass_gpu_unknown">стандартный GPU</string>
+    <string name="settings_cat_account">Аккаунт и сервисы</string>
+    <string name="settings_cat_account_sub">Профиль, источники, скроблинг, Listen Together, Replay</string>
+    <string name="settings_cat_audio_wave">Звук и RX Wave</string>
+    <string name="settings_cat_audio_wave_sub">Качество потока, ЦАП, эквалайзер, память и очередь волны</string>
+    <string name="settings_cat_appearance">Оформление и Жидкое стекло</string>
+    <string name="settings_cat_appearance_sub">Тема, акцент, иконка, шрифт, обложка и текст песен</string>
+    <string name="settings_cat_downloads">Загрузки и музыка</string>
+    <string name="settings_cat_downloads_sub">Офлайн, папка скачивания, кэш и локальные файлы</string>
+    <string name="settings_cat_performance">Производительность и сеть</string>
+    <string name="settings_cat_performance_sub">Герцовка, движок Жидкого стекла, VLESS и Zapret</string>
+    <string name="settings_cat_system">Система и о приложении</string>
+    <string name="settings_cat_system_sub">Язык, резервная копия, обновления и диагностика</string>
+    <string name="settings_preview_title">Живой стиль RX Playa</string>
+    <string name="settings_preview_track">Ночной импульс · RX Wave</string>
+    <string name="glass_guard_power_save">энергосбережение</string>
+    <string name="glass_guard_thermal">перегрев</string>
+    <string name="glass_guard_jank">авто-снижение</string>
+    <string name="filter_all">Все</string>
+    <string name="vless_probe_ok">OK · %1$d мс</string>
+    <string name="vless_probe_error">Ошибка: %1$s</string>
+    <string name="flashmusic_temporarily_disabled">Временно недоступен в этой сборке</string>
 </resources>

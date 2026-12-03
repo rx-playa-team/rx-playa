@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +78,13 @@ fun ExploreScreen(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = moodColumns(maxWidth)
+            val rows = remember(state, columns) {
+                (state as? UiState.Success)?.data
+                    ?.flatMap(MoodGenreSection::items)
+                    ?.distinctBy { it.browseId to it.params }
+                    ?.chunked(columns)
+                    .orEmpty()
+            }
             LazyColumn(
                 state = listState,
                 contentPadding = contentPadding,
@@ -88,6 +96,8 @@ fun ExploreScreen(
                             text = stringResource(Res.string.explore),
                             style = MaterialTheme.typography.displayLarge,
                             color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             // 14dp under the title, the same gap Library leaves
                             // above its first card (8dp title + 6dp Replay row).
                             modifier = Modifier.padding(
@@ -105,13 +115,22 @@ fun ExploreScreen(
                         MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                     }
                     is UiState.Success -> {
-                        // Moods and genres read as one grid; the server's
-                        // grouping only decides the order.
-                        val rows = state.data.flatMap(MoodGenreSection::items)
-                            .distinctBy { it.browseId to it.params }
-                            .chunked(columns)
-                        items(rows, key = { row -> row.first().let { "${it.browseId}|${it.params}" } }) { row ->
-                            MoodGenreRow(row = row, columns = columns, onCategoryClick = onCategoryClick)
+                        if (rows.isEmpty()) {
+                            item(key = "explore:empty") {
+                                MessageState(
+                                    message = stringResource(Res.string.home_empty),
+                                    actionLabel = stringResource(Res.string.retry),
+                                    onAction = onRetry,
+                                )
+                            }
+                        } else {
+                            items(
+                                items = rows,
+                                key = { row -> row.first().let { "${it.browseId}|${it.params}" } },
+                                contentType = { "moodGenreRow" },
+                            ) { row ->
+                                MoodGenreRow(row = row, columns = columns, onCategoryClick = onCategoryClick)
+                            }
                         }
                     }
                 }
@@ -336,7 +355,7 @@ fun MoodGenrePlaylistsScreen(
             is UiState.Error -> item {
                 MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
             }
-            is UiState.Success -> items(state.data, key = { it.title }) { shelf ->
+            is UiState.Success -> itemsIndexed(state.data, key = { index, shelf -> "${shelf.title}_$index" }) { _, shelf ->
                 Shelf(shelf = shelf, onItemClick = onItemClick)
             }
         }

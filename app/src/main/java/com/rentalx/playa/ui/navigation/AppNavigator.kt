@@ -20,7 +20,6 @@ sealed interface AppRoute {
     data object AccountScrobbling : AppRoute
     data object Sources : AppRoute
     data object ListenTogether : AppRoute
-    data object WearOs : AppRoute
     data object Equalizer : AppRoute
     data object Replay : AppRoute
     data object History : AppRoute
@@ -130,6 +129,45 @@ class AppNavigator(
         return true
     }
 
+    /**
+     * The destination that would become visible after one back step, without mutating state.
+     * Returns null only when already on the root Home tab with nothing on any stack.
+     */
+    fun peekPrevious(
+        detailIds: List<String>,
+        selectedTab: Int,
+        homeTab: Int,
+        exploreTab: Int,
+        activeMoodId: String? = null,
+    ): AppDestination? {
+        val depth = detailIds.size
+        val top = stack.lastOrNull()
+        return when {
+            depth > (top?.detailDepth ?: 0) -> {
+                val newDepth = depth - 1
+                val underEntry = visibleEntry(newDepth)
+                when {
+                    underEntry != null -> AppDestination.Route(underEntry)
+                    newDepth > 0 -> AppDestination.Release(detailIds[newDepth - 1])
+                    selectedTab == exploreTab && activeMoodId != null -> AppDestination.Mood(activeMoodId)
+                    else -> AppDestination.Tab(selectedTab)
+                }
+            }
+            top != null -> {
+                val prevEntry = stack.getOrNull(stack.lastIndex - 1)?.takeIf { depth <= it.detailDepth }
+                when {
+                    prevEntry != null -> AppDestination.Route(prevEntry)
+                    depth > 0 -> AppDestination.Release(detailIds[depth - 1])
+                    selectedTab == exploreTab && activeMoodId != null -> AppDestination.Mood(activeMoodId)
+                    else -> AppDestination.Tab(selectedTab)
+                }
+            }
+            selectedTab == exploreTab && activeMoodId != null -> AppDestination.Tab(exploreTab)
+            selectedTab != homeTab -> AppDestination.Tab(homeTab)
+            else -> null
+        }
+    }
+
     /** Back to the bare tab: every route and every release page closed. */
     fun clear() {
         stack.clear()
@@ -172,5 +210,10 @@ sealed interface AppDestination {
     /** Keyed by browse id alone, as the page's hoisted list state is. */
     data class Release(val browseId: String) : AppDestination {
         override val key: String get() = browseId
+    }
+
+    /** Mood & genre sub-page inside Explore, animated independently from the root Explore tab. */
+    data class Mood(val id: String) : AppDestination {
+        override val key: String get() = "mood:$id"
     }
 }

@@ -361,7 +361,7 @@ fun IosMenuRow(
                     lineHeight = 21.sp,
                     letterSpacing = (-0.3).sp,
                 ),
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (description != null) {
@@ -376,7 +376,7 @@ fun IosMenuRow(
             }
         }
         if (value != null) {
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Text(
                 text = value,
                 color = (valueColor ?: colors.secondaryLabel).copy(alpha = alpha),
@@ -384,7 +384,10 @@ fun IosMenuRow(
                 maxLines = 1,
             )
         }
-        trailing?.invoke()
+        if (trailing != null) {
+            Spacer(Modifier.width(12.dp))
+            trailing()
+        }
     }
 }
 
@@ -419,7 +422,7 @@ fun <T : Any> IosMenuPopover(
 ) {
     var last by remember { mutableStateOf<Pair<T, Rect?>?>(null) }
     val requested = item?.let { it to anchor }
-    if (requested != null && requested.first != last?.first) {
+    if (requested != null && requested != last) {
         SideEffect { last = requested }
     }
     val shown = requested ?: last ?: return
@@ -460,12 +463,12 @@ fun <T : Any> IosMenuPopover(
                 if (reduceMotion) {
                     tween(durationMillis = 120, easing = LinearEasing)
                 } else {
-                    // Critically damped: it settles without overshooting.
-                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 600f)
+                    // Slight fluid spring so the morph settles smoothly out of the icon.
+                    spring(dampingRatio = 0.86f, stiffness = 520f)
                 },
             )
         } else {
-            progress.animateTo(0f, tween(durationMillis = if (reduceMotion) 100 else 170, easing = FastOutSlowInEasing))
+            progress.animateTo(0f, tween(durationMillis = if (reduceMotion) 100 else 185, easing = FastOutSlowInEasing))
             last = null
         }
     }
@@ -486,7 +489,8 @@ fun <T : Any> IosMenuPopover(
             // Nothing under the menu moves while it is up: a drag that the
             // rows didn't take would otherwise reach the sheet the player is
             // in and pull the whole player down. Taps still go through.
-            .containSheetGestures(),
+            .containSheetGestures()
+            .then(if (open) Modifier else Modifier.pointerInput(Unit) { swallowAll() }),
         content = {
             Box(
                 Modifier
@@ -512,7 +516,10 @@ fun <T : Any> IosMenuPopover(
             Box(
                 Modifier
                     // Taps between rows land on the panel, not the scrim under it.
-                    .pointerInput(Unit) {}
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {}
                     .iosMenuPanel(
                         translucent = true,
                         backdrop = backdrop,
@@ -556,16 +563,42 @@ fun <T : Any> IosMenuPopover(
             .coerceIn(margin, (width - margin - panel.width).coerceAtLeast(margin))
         val lowest = (bottom - panel.height).coerceAtLeast(top)
         val hangsDown = anchorBounds != null && anchorBounds.center.y < height / 2f
-        val panelY = if (hangsDown) anchorBounds.top.roundToInt().coerceIn(top, lowest) else lowest
+        val panelY = when {
+            anchorBounds == null -> lowest
+            hangsDown -> anchorBounds.top.roundToInt().coerceIn(top, lowest)
+            else -> (anchorBounds.bottom.roundToInt() - panel.height).coerceIn(top, lowest)
+        }
+
+        val pivotX = if (anchorBounds != null && panel.width > 0) {
+            ((anchorBounds.center.x - panelX) / panel.width).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val pivotY = if (anchorBounds != null && panel.height > 0) {
+            ((anchorBounds.center.y - panelY) / panel.height).coerceIn(0f, 1f)
+        } else if (hangsDown) {
+            0f
+        } else {
+            1f
+        }
+        val startScaleX = if (anchorBounds != null && panel.width > 0) {
+            (anchorBounds.width / panel.width).coerceIn(0.14f, 0.38f)
+        } else {
+            0.22f
+        }
+        val startScaleY = if (anchorBounds != null && panel.height > 0) {
+            (anchorBounds.height / panel.height).coerceIn(0.08f, 0.26f)
+        } else {
+            0.16f
+        }
 
         val growth: GraphicsLayerScope.() -> Unit = {
             val p = progress.value
-            alpha = (p * 2.5f).coerceIn(0f, 1f)
+            alpha = (p * 3.0f).coerceIn(0f, 1f)
             if (!reduceMotion) {
-                transformOrigin = TransformOrigin(1f, if (hangsDown) 0f else 1f)
-                val scale = lerp(0.3f, 1f, p)
-                scaleX = scale
-                scaleY = scale
+                transformOrigin = TransformOrigin(pivotX, pivotY)
+                scaleX = lerp(startScaleX, 1f, p)
+                scaleY = lerp(startScaleY, 1f, p)
             }
         }
         layout(width, height) {
