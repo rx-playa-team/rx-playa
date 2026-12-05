@@ -125,6 +125,9 @@ Java_com_rentalx_playa_playback_smart_TrackFeatures_nativeAnalyze(
     jfloatArray samples,
     jdouble sample_rate,
     jdouble duration) {
+  if (samples == nullptr) {
+    return env->NewStringUTF("{}");
+  }
   const jsize count = env->GetArrayLength(samples);
   std::vector<float> input(static_cast<size_t>(count));
   if (count > 0) {
@@ -194,6 +197,9 @@ Java_com_rentalx_playa_playback_smart_TrackFeatures_nativeResample(
     jfloatArray samples,
     jdouble input_rate,
     jdouble output_rate) {
+  if (samples == nullptr) {
+    return env->NewFloatArray(0);
+  }
   const jsize count = env->GetArrayLength(samples);
   std::vector<float> input(static_cast<size_t>(count));
   if (count > 0) {

@@ -3671,7 +3671,7 @@ private fun PlayaApp(
                         val remainingMs = ((1f - backGestureProgress.value) * 210f).toInt().coerceIn(75, 210)
                         backGestureProgress.animateTo(
                             1f,
-                            tween(durationMillis = remainingMs, easing = FastOutSlowInEasing),
+                            tween(durationMillis = remainingMs, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
                         )
                         skipNextPopTransition = true
                         goBack()

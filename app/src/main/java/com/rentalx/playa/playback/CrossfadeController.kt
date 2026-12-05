@@ -34,6 +34,7 @@ import com.rentalx.playa.playback.smart.TransitionStyle
 import com.rentalx.playa.playback.smart.TransitionTrackInfo
 import com.rentalx.playa.playback.smart.echoTailSeconds
 import com.rentalx.playa.playback.smart.planTransition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1993,7 +1994,10 @@ class CrossfadeController(
                     val began = SystemClock.elapsedRealtime()
                     val bins = ((to - from) * MIX_WAVE_BINS_PER_SECOND).toInt().coerceIn(64, MIX_WAVE_MAX_BINS)
                     val bands = runCatching { mixWaveform(item, durationMs, from, to, bins) }
-                        .onFailure { Log.w(TAG, "mix waveform failed for ${item.mediaId}", it) }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            Log.w(TAG, "mix waveform failed for ${item.mediaId}", it)
+                        }
                         .getOrNull()
                     Log.d(
                         TAG,
@@ -2226,7 +2230,9 @@ class CrossfadeController(
         val id = item.mediaId
         if (!lyricsAsked.add(id)) return
         scope.launch(Dispatchers.IO) {
-            val lines = runCatching { syncedLines(item, durationMs) }.getOrNull()
+            val lines = runCatching { syncedLines(item, durationMs) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
             // Only line-synced lyrics say where a voice is; plain text says nothing about time.
             val spans = lines?.takeIf { found -> found.count { it.timeMs > 0 } >= 4 }?.let { found ->
                 LoopMix.sungSpans(

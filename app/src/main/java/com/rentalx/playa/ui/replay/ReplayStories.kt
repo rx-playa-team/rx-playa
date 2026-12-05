@@ -186,15 +186,15 @@ fun ReplayStories(
     LaunchedEffect(current) { progress.snapTo(0f) }
     LaunchedEffect(current, held, paused) {
         if (held || paused) return@LaunchedEffect
-        // On the final slide: animate progress to 1f then close the replay.
-        if (current == pages.lastIndex) {
-            progress.animateTo(1f, tween(PAGE_MILLIS.toInt(), easing = LinearEasing))
-            scope.launch { onClose() }
-            return@LaunchedEffect
-        }
         // Resumed from where the hold left it rather than restarted, so letting
         // go doesn't hand back a card that was nearly finished.
         val remaining = ((1f - progress.value) * PAGE_MILLIS).toInt().coerceAtLeast(0)
+        // On the final slide: animate progress to 1f then close the replay.
+        if (current == pages.lastIndex) {
+            progress.animateTo(1f, tween(remaining, easing = LinearEasing))
+            onClose()
+            return@LaunchedEffect
+        }
         progress.animateTo(1f, tween(remaining, easing = LinearEasing))
         // Handed to [goTo] rather than scrolled from here, and that is the whole
         // fix for a card that stopped three-quarters of the way across on its
