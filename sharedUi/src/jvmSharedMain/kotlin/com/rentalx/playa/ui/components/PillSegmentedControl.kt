@@ -96,7 +96,7 @@ fun PillSegmentedControl(
         val scrolls = needed > room
         val widths = when {
             scrolls -> natural
-            natural.max() * options.size <= room -> List(options.size) { room / options.size }
+            (natural.maxOrNull() ?: 0f) * options.size <= room -> List(options.size) { room / options.size }
             else -> natural.map { it + (room - needed) / options.size }
         }
         val starts = widths.runningFold(inset) { start, width -> start + width }

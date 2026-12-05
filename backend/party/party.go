@@ -486,10 +486,15 @@ func (p *PlaybackState) SetAutoplay(memberId *string, enabled bool) {
 }
 
 func (p *PlaybackState) QueueToWire() map[string]interface{} {
+	// The frame is encoded after the party lock is released, while later
+	// controls edit p.Queue in place (append/reslice). Hand out a copy so the
+	// encoder never reads a backing array that is being rewritten.
+	items := make([]*Track, len(p.Queue))
+	copy(items, p.Queue)
 	return map[string]interface{}{
 		"seq":   p.QueueSeq,
 		"index": p.QueueIndex,
-		"items": p.Queue,
+		"items": items,
 	}
 }
 

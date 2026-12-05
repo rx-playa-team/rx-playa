@@ -68,13 +68,17 @@ fun SpotifyLibraryScreen(
         if (cookie.isBlank()) {
             playlists = emptyList()
             error = null
+            loading = false
             return@LaunchedEffect
         }
         loading = true
         error = null
         runCatching { SpotifyLibrary.playlists() }
             .onSuccess { playlists = it }
-            .onFailure { error = it.message }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                error = it.message
+            }
         loading = false
     }
 

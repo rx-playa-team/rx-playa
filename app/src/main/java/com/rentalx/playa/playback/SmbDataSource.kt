@@ -76,10 +76,13 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
     override fun getUri(): Uri? = openedUri
 
     override fun close() {
+        val wasOpen = file != null
         openedUri = null
         runCatching { file?.close() }
         file = null
-        transferEnded()
+        // close() also follows a failed open and repeated closes; ending a
+        // transfer that never started hands listeners a null DataSpec.
+        if (wasOpen) transferEnded()
     }
 
     internal fun displayPath(url: String): String? =

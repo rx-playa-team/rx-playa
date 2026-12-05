@@ -452,6 +452,7 @@ fun DetailScreen(
         if (picked == null) return@rememberLauncherForActivityResult
         coverScope.launch {
             runCatching { LocalMusicCoverStore.importCover(coverContext, picked) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 .onSuccess(AppSettings::setLocalMusicCover)
         }
     }

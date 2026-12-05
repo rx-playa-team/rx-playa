@@ -2047,7 +2047,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _personalizedHome.value = PersonalizedHomeState()
         viewModelScope.launch {
             val context = getApplication<Application>()
-            val songs = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
+            val songs = runCatching { Downloads.getDownloadedSongs(context) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
             if (generation != homeLoadGeneration.get()) return@launch
             _home.value = if (songs.isEmpty()) {
                 UiState.Error(text(R.string.offline_nothing_downloaded))
@@ -2252,7 +2254,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** This app's own Replay chart for the month — Top Picks' second opinion, and all it has signed out. */
     private suspend fun localTaste(): TopPicks.LocalTaste {
-        val month = runCatching { ListeningStats.summary(ReplayPeriod.THIS_MONTH) }.getOrNull()
+        val month = runCatching { ListeningStats.summary(ReplayPeriod.THIS_MONTH) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
             ?: return TopPicks.LocalTaste()
         return TopPicks.LocalTaste(
             artists = month.artists.take(10).map { ArtistRef(name = it.title, browseId = it.browseId) },
@@ -2798,9 +2802,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val context = getApplication<Application>()
             val downloaded = runCatching { Downloads.getDownloadedSongs(context) }
+                .onFailure { if (it is CancellationException) throw it }
                 .getOrDefault(emptyList())
             val device = if (LocalMediaRepository.hasStoragePermission(context)) {
-                runCatching { LocalMediaRepository.getLocalMusic(context) }.getOrDefault(emptyList())
+                runCatching { LocalMediaRepository.getLocalMusic(context) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrDefault(emptyList())
             } else {
                 emptyList()
             }
@@ -3239,7 +3246,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _librarySongs.value = if (!LocalMediaRepository.hasStoragePermission(context)) {
                 UiState.Error(text(R.string.storage_required_read))
             } else {
-                runCatching { LocalMediaRepository.getLocalMusic(context) }.fold(
+                runCatching { LocalMediaRepository.getLocalMusic(context) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .fold(
                     onSuccess = { songs ->
                         if (songs.isEmpty()) UiState.Error(text(R.string.no_local_audio_found))
                         else UiState.Success(songs)

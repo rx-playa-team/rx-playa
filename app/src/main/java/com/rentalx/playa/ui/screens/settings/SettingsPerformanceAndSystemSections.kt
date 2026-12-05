@@ -529,7 +529,9 @@ internal fun SystemAndAboutSection(
 
     fun switchChannel(toBeta: Boolean) {
         updateScope.launch {
-            val target = runCatching { AppUpdateChecker.newestVersion(beta = toBeta) }.getOrNull()
+            val target = runCatching { AppUpdateChecker.newestVersion(beta = toBeta) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull()
             if (target == null) {
                 AppSettings.setBetaUpdates(toBeta)
                 runCatching { AppUpdateChecker.check(context, force = true, beta = toBeta) }

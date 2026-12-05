@@ -855,7 +855,7 @@ object InnertubeParser {
     private fun episodeRuntime(text: String): String? {
         var seconds = 0L
         RUNTIME_PART.findAll(text).forEach { part ->
-            val count = part.groupValues[1].toLong()
+            val count = part.groupValues[1].toLongOrNull()?.coerceAtMost(1_000_000L) ?: return@forEach
             seconds += when (part.groupValues[2].lowercase(Locale.ROOT).first()) {
                 'h' -> count * 3_600
                 'm' -> count * 60

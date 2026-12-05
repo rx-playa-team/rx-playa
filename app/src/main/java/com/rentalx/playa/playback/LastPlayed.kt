@@ -142,13 +142,16 @@ object LastPlayed {
         )
     }
 
-    fun clear() {
-        prefs.edit().clear().apply()
-    }
+    fun clear() = clearImmediately()
 
-    /** Remove a stale queue before another one is installed. */
+    /**
+     * Remove a stale queue before another one is installed. Runs on the writer
+     * thread, behind any queued snapshot, so a pending write cannot resurrect
+     * the queue after it was cleared.
+     */
     fun clearImmediately() {
-        prefs.edit().clear().commit()
+        runCatching { writer.submit { prefs.edit().clear().commit() }.get() }
+            .onFailure { if (it is InterruptedException) Thread.currentThread().interrupt() }
     }
 
     @Serializable

@@ -67,6 +67,8 @@ object LocalPlaylistStore {
                             ?.let { runCatching { PlaybackSourceType.valueOf(it) }.getOrNull() },
                         playbackSourceId = sObj.optString("playbackSourceId", null)
                             .takeIf { !it.isNullOrBlank() && it != "null" },
+                        localUri = sObj.optString("localUri", null)
+                            .takeIf { !it.isNullOrBlank() && it != "null" },
                     )
                     songs.add(song)
                 }
@@ -78,8 +80,11 @@ object LocalPlaylistStore {
         }
     }
 
+    @Synchronized
     fun savePlaylist(title: String, songs: List<Song>, source: HomeSource = HomeSource.LOCAL): LocalPlaylist {
-        val id = "sp_local_" + System.currentTimeMillis()
+        var stamp = System.currentTimeMillis()
+        while (_playlists.value.any { it.id == "sp_local_$stamp" }) stamp++
+        val id = "sp_local_$stamp"
         val playlist = LocalPlaylist(id = id, title = title, songs = songs, source = source)
         val updated = listOf(playlist) + _playlists.value.filterNot { it.id == id }
         _playlists.value = updated
@@ -96,6 +101,7 @@ object LocalPlaylistStore {
      * many rows were actually added, so a caller can tell "added" from "was
      * already there" without reading the playlist back.
      */
+    @Synchronized
     fun addSongs(id: String, songs: List<Song>): Int {
         if (songs.isEmpty()) return 0
         val clean = id.removePrefix("local:playlist:").removePrefix("VL")
@@ -115,6 +121,7 @@ object LocalPlaylistStore {
     }
 
     /** Adds imported playlists, keeping this device's own ones untouched. */
+    @Synchronized
     fun importAll(imported: List<LocalPlaylist>) {
         if (imported.isEmpty()) return
         val byId = _playlists.value.associateBy { it.id }.toMutableMap()
@@ -134,6 +141,7 @@ object LocalPlaylistStore {
      * The match is by [Song.contextEntryKey], so a row that is in the list
      * twice under two ids loses only the one that was tapped.
      */
+    @Synchronized
     fun removeSong(id: String, song: Song): Boolean {
         val clean = id.removePrefix("local:playlist:").removePrefix("VL")
         val index = _playlists.value.indexOfFirst {
@@ -163,6 +171,7 @@ object LocalPlaylistStore {
      * and the store's own id all name the same playlist. Returns whether there
      * was a playlist to reorder.
      */
+    @Synchronized
     fun reorderSongs(id: String, songs: List<Song>): Boolean {
         val clean = id.removePrefix("local:playlist:").removePrefix("VL")
         val index = _playlists.value.indexOfFirst {
@@ -176,12 +185,14 @@ object LocalPlaylistStore {
         return true
     }
 
+    @Synchronized
     fun deletePlaylist(id: String) {
         val updated = _playlists.value.filterNot { it.id == id || it.browseId == id || it.id == id.removePrefix("local:playlist:") }
         _playlists.value = updated
         persist(updated)
     }
 
+    @Synchronized
     fun renamePlaylist(id: String, newTitle: String) {
         val cleanId = id.removePrefix("local:playlist:").removePrefix("VL")
         val updated = _playlists.value.map {
@@ -223,6 +234,7 @@ object LocalPlaylistStore {
                     sObj.put("playbackSource", song.playbackSource)
                     sObj.put("playbackSourceType", song.playbackSourceType?.name)
                     sObj.put("playbackSourceId", song.playbackSourceId)
+                    sObj.put("localUri", song.localUri)
                     songsArray.put(sObj)
                 }
                 pObj.put("songs", songsArray)

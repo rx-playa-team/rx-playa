@@ -167,6 +167,11 @@ void Renderer::render(int64_t frame, float* interleaved, int frames) {
 
 void Renderer::renderDeck(Deck& deck, int64_t frame, int frames) {
   if (deck.finished) return;
+  if (deck.left.empty() || deck.knotTimes.size() < 2 || deck.knotPositions.size() < 2) {
+    // Not prepared (or nothing to play): knotTimes.back() below would be UB.
+    deck.finished = true;
+    return;
+  }
   const double sr = sampleRate_;
   const double blockStart = frame / sr;
   const double blockEnd = (frame + frames) / sr;

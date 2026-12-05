@@ -88,8 +88,12 @@ class AuthStore(context: Context) {
     fun removeAccount(accountId: String): GoogleAccountSession? {
         val remaining = sessions.filterNot { it.accountId == accountId }
         replaceSessions(remaining)
-        val fallback = remaining.firstOrNull()
-        select(fallback?.accountId.orEmpty(), fallback?.activeProfileId)
+        val previousActive = activeAccountId
+        // Removing a background account must not move the active one.
+        val fallback = remaining.firstOrNull { it.accountId == previousActive } ?: remaining.firstOrNull()
+        if (fallback == null || fallback.accountId != previousActive) {
+            select(fallback?.accountId.orEmpty(), fallback?.activeProfileId)
+        }
         prefs.edit().putString(KEY_COOKIE, fallback?.cookie).apply()
         BrowserSession.clearGoogleCookies()
         return fallback

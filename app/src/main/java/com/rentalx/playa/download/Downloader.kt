@@ -117,6 +117,9 @@ object Downloader {
 
             response.use {
                 if (it.code !in 200..299) error("Download failed (HTTP ${it.code})")
+                // A server that ignores Range answers 200 with the whole file; each
+                // chunk would then re-read the opening of it into the output.
+                if (it.code != 206 && length < total) error("Download failed: the server ignored the range request")
                 val body = it.body ?: error("Download failed: empty response")
                 val source = body.byteStream()
                 var readForChunk = 0L

@@ -403,7 +403,7 @@ const ACTIVITY_TYPES = { playing: 0, listening: 2, watching: 3, competing: 5 } a
 export async function buildPresence(token: string, track: DiscordNowPlaying, options: DiscordPresenceOptions): Promise<Presence> {
   const now = Date.now();
   const rate = track.playbackRate > 0 ? track.playbackRate : 1;
-  const watchUrl = `https://music.youtube.com/watch?v=${track.videoId}`;
+  const watchUrl = `https://music.youtube.com/watch?v=${encodeURIComponent(track.videoId)}`;
   const buttons: [string, string][] = [];
   if (options.button1Visible) buttons.push([resolveVariables(options.button1Text || DEFAULT_BUTTON_1, track), watchUrl]);
   if (options.button2Visible) buttons.push([resolveVariables(options.button2Text || DEFAULT_BUTTON_2, track), PROJECT_URL]);

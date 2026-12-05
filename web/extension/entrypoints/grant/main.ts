@@ -1,9 +1,10 @@
 import '../popup/style.css';
 import './style.css';
+import { LYRIC_ORIGINS } from '../../lib/lyricHosts';
 
 // Opened by lyrics.requestPermissions: the browser only shows a permission
 // prompt in answer to a click on one of the extension's own pages.
-const origins = (new URLSearchParams(location.search).get('origins') ?? '').split(',').filter(Boolean);
+const origins = (new URLSearchParams(location.search).get('origins') ?? '').split(',').filter((o) => (LYRIC_ORIGINS as readonly string[]).includes(o));
 const list = document.getElementById('hosts')!;
 for (const origin of origins) {
   const item = document.createElement('li');
