@@ -146,6 +146,18 @@ fun AccountAndScrobblingScreen(
                 FullWidthDivider()
                 DestructiveRow(label = stringResource(R.string.sign_out), onClick = onSignOut)
             } else {
+                // Signing in with a Google account belongs on this page whatever
+                // state the guest profile is in. It used to appear only when a
+                // guest profile existed, so anybody else arriving from the
+                // profile button saw sources and scrobbling services and no way
+                // at all to sign in.
+                FullWidthDivider()
+                SettingsRow(
+                    icon = SfIcons.SwitchAccount,
+                    title = stringResource(R.string.sign_in_youtube_music),
+                    subtitle = stringResource(R.string.tap_to_sign_in_google),
+                    onClick = onSignIn,
+                )
                 if (!guestProfile) {
                     FullWidthDivider()
                     SettingsRow(
@@ -157,10 +169,10 @@ fun AccountAndScrobblingScreen(
                 } else {
                     FullWidthDivider()
                     SettingsRow(
-                        icon = SfIcons.SwitchAccount,
-                        title = stringResource(R.string.sign_in_youtube_music),
-                        subtitle = stringResource(R.string.tap_to_sign_in_google),
-                        onClick = onSignIn,
+                        icon = SfIcons.Person,
+                        title = stringResource(R.string.guest_profile),
+                        subtitle = stringResource(R.string.guest_profile_subtitle),
+                        onClick = onEditGuestProfile,
                     )
                     FullWidthDivider()
                     DestructiveRow(
