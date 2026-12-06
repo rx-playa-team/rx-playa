@@ -1382,6 +1382,11 @@
     <string name="yandex_import_invalid_link">ลิงก์นี้ไม่ใช่เพลย์ลิสต์ Yandex Music</string>
     <string name="soundcloud">SoundCloud</string>
     <string name="soundcloud_import_title">นำเข้าจาก SoundCloud</string>
+    <string name="playlist_import_title">Playlist import</string>
+    <string name="playlist_import_channel">Playlist imports</string>
+    <string name="playlist_import_done">%1$s: "%2$s" is imported</string>
+    <string name="playlist_import_failed">%1$s import failed: %2$s</string>
+    <string name="playlist_import_busy">An import is already running</string>
     <string name="soundcloud_import_description">Paste a public SoundCloud playlist link. Public tracks are saved locally and played directly from SoundCloud.</string>
     <string name="soundcloud_import_hint">soundcloud.com/artist/sets/…</string>
     <string name="soundcloud_import_invalid">ลิงก์นี้ไม่ใช่เพลย์ลิสต์ SoundCloud</string>

@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,6 +45,7 @@ import coil3.compose.AsyncImage
 import com.rentalx.playa.R
 import com.rentalx.playa.data.model.PlaylistPrivacy
 import com.rentalx.playa.data.model.Song
+import com.rentalx.playa.data.importing.PlaylistImportRunner
 import com.rentalx.playa.data.yandex.YandexMusicApi
 import com.rentalx.playa.data.yandex.YandexMusicPlaylist
 import com.rentalx.playa.data.yandex.YandexMusicPlaylistTrack
@@ -76,6 +78,30 @@ fun YandexPlaylistImportAlert(
     var failed by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var unmatched by remember { mutableStateOf<List<YandexMusicPlaylistTrack>?>(null) }
+    var lastMissed by remember { mutableStateOf<List<YandexMusicPlaylistTrack>>(emptyList()) }
+    val runningTask by PlaylistImportRunner.task.collectAsStateWithLifecycle()
+    LaunchedEffect(runningTask?.stage) {
+        val task = runningTask ?: return@LaunchedEffect
+        when (task.stage) {
+            PlaylistImportRunner.Stage.DONE -> {
+                working = false
+                if (lastMissed.isEmpty()) onDismiss() else unmatched = lastMissed
+            }
+            PlaylistImportRunner.Stage.FAILED -> {
+                working = false
+                failed = true
+                status = context.getString(R.string.spotify_import_failed, task.message.orEmpty())
+            }
+            PlaylistImportRunner.Stage.MATCHING -> {
+                status = if (task.total > 0) {
+                    context.getString(R.string.spotify_import_matching, task.done, task.total)
+                } else {
+                    context.getString(R.string.yandex_import_reading)
+                }
+            }
+            else -> Unit
+        }
+    }
 
     LaunchedEffect(token) {
         loading = true
@@ -110,7 +136,14 @@ fun YandexPlaylistImportAlert(
         working = true
         failed = false
         status = context.getString(R.string.yandex_import_reading)
-        scope.launch {
+        // The import belongs to the process, not to this sheet: it survives the
+        // sheet being closed and the app being left, and reports through
+        // PlaylistImportRunner's own notification. See that object.
+        val started = PlaylistImportRunner.start(
+            context = context,
+            source = context.getString(R.string.yandex_music),
+            title = chosenPlaylist?.title ?: context.getString(R.string.yandex_import_title),
+        ) { report ->
             try {
                 val (playlist, tracks) = if (reference != null) {
                     api.playlistByReference(token, reference)
@@ -118,18 +151,20 @@ fun YandexPlaylistImportAlert(
                     requireNotNull(chosenPlaylist) to api.playlistTracks(token, requireNotNull(chosenPlaylist))
                 }
                 if (tracks.isEmpty()) error(context.getString(R.string.spotify_import_empty_playlist))
+                report(PlaylistImportRunner.Stage.MATCHING, 0, tracks.size, null)
                 val (songs, missed) = YandexPlaylistImporter.resolve(tracks) { done, total ->
-                    status = context.getString(R.string.spotify_import_matching, done, total)
+                    report(PlaylistImportRunner.Stage.MATCHING, done, total, null)
                 }
                 if (songs.isEmpty()) error(context.getString(R.string.spotify_import_none))
+                report(PlaylistImportRunner.Stage.SAVING, songs.size, tracks.size, null)
                 onImported(playlist.title, privacy, songs)
-                if (missed.isEmpty()) onDismiss() else unmatched = missed
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failed = true
-                status = context.getString(R.string.spotify_import_failed, e.message.orEmpty())
+                lastMissed = missed
+            } finally {
+                PlaylistImportRunner.clear()
             }
+        }
+        if (!started) {
+            status = context.getString(R.string.playlist_import_busy)
             working = false
         }
     }

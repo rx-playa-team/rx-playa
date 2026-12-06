@@ -162,6 +162,11 @@
     <string name="yandex_import_invalid_link">Это не ссылка на плейлист Яндекс Музыки.</string>
     <string name="soundcloud">SoundCloud</string>
     <string name="soundcloud_import_title">Импорт из SoundCloud</string>
+    <string name="playlist_import_title">Импорт плейлиста</string>
+    <string name="playlist_import_channel">Импорт плейлистов</string>
+    <string name="playlist_import_done">Импорт завершён</string>
+    <string name="playlist_import_failed">Импорт не удался</string>
+    <string name="playlist_import_busy">Импорт уже идёт</string>
     <string name="soundcloud_import_description">Вставьте ссылку на публичный плейлист или профиль SoundCloud. Выберите публичные плейлисты или лайки — исходные треки SoundCloud сохранятся локально без входа в аккаунт.</string>
     <string name="soundcloud_import_hint">soundcloud.com/artist · /artist/sets/…</string>
     <string name="soundcloud_import_invalid">Это не ссылка на плейлист или профиль SoundCloud.</string>
