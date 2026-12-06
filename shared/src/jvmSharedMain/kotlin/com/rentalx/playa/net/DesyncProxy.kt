@@ -56,7 +56,14 @@ object DesyncProxy {
         "sndcdn.com",
         "soundcloud.cloud",
         "music.yandex.ru",
+        // The stream itself is not served from music.yandex.ru: the signed file
+        // endpoint hands back a URL on a neighbouring Yandex host, and a stream
+        // whose own handshake is left untouched stays blocked by an ISP that
+        // filters on SNI. That is what made the catalogue reachable and the
+        // audio silent on a network without a VPN.
+        "yandex.ru",
         "yandex.net",
+        "yastatic.net",
     )
 
     /**
