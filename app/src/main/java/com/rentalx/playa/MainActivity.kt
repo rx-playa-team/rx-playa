@@ -4925,17 +4925,16 @@ private fun PlayaApp(
                                         )
                                 }
                                 tabSwap -> {
-                                    val from = (initial as AppDestination.Tab).index
-                                    val to = (target as AppDestination.Tab).index
-                                    val forward = to > from
-                                    (slideInHorizontally(
-                                        animationSpec = tween(220, easing = TabTransitionEasing),
-                                        initialOffsetX = { width -> if (forward) width / 10 else -width / 10 },
-                                    ) + fadeIn(tween(150))) togetherWith
-                                        (slideOutHorizontally(
-                                            animationSpec = tween(200, easing = TabTransitionEasing),
-                                            targetOffsetX = { width -> if (forward) -width / 12 else width / 12 },
-                                        ) + fadeOut(tween(130)))
+                                    // Two opaque pages sliding past each other at
+                                    // different speeds is what read as a torn
+                                    // picture: for most of the 200 ms both are on
+                                    // screen at partial opacity, each with its own
+                                    // background, and the seam travels with them.
+                                    // A fade-through has no seam to show — the
+                                    // outgoing page is gone before the incoming
+                                    // one is solid, and nothing moves sideways.
+                                    fadeIn(tween(200, delayMillis = 70)) togetherWith
+                                        fadeOut(tween(120))
                                 }
                                 libraryShowAllSwap -> EnterTransition.None togetherWith ExitTransition.None
                                 else -> {
