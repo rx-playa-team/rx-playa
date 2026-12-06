@@ -5381,7 +5381,17 @@ private fun PlayaApp(
                                     if (signedIn) {
                                         viewModel.loadChannels()
                                         showAccountSelector = true
-                                    } else navigator.push(AppRoute.Settings)
+                                    } else {
+                                        // The photo is the way into "who I am here":
+                                        // the guest profile, the sources, the
+                                        // scrobbling services. It used to open
+                                        // Settings, where the same rows sit one
+                                        // level deeper, and a signed-out tap led
+                                        // to Google's sign-in instead — which is
+                                        // the one thing a profile button should
+                                        // not do to somebody who has no account.
+                                        navigator.push(AppRoute.AccountScrobbling)
+                                    }
                                 },
                                 onSwipeProfile = { forward -> viewModel.stepProfile(forward) },
                             )
