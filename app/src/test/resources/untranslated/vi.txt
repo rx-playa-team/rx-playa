@@ -57,6 +57,7 @@ no_video_version
 offline_mode_subtitle
 paxsenix_api_key_configured
 paxsenix_api_key_missing
+playlist_import_busy
 smart_version_alignment
 smart_version_alignment_subtitle
 soundcloud_public_choose

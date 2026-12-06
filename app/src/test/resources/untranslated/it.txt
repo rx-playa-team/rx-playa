@@ -31,6 +31,7 @@ no_video_version
 offline_mode_subtitle
 paxsenix_api_key_configured
 paxsenix_api_key_missing
+playlist_import_busy
 smb_server_hint
 soundcloud_public_choose
 soundcloud_track_unavailable
