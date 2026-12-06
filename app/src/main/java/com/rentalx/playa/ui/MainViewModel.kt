@@ -146,6 +146,12 @@ import java.util.concurrent.atomic.AtomicLong
 /** Every catalogue the Search tab can query, separately or as one merged music search. */
 enum class SearchSource { ALL, YOUTUBE, YANDEX, SPOTIFY, SOUNDCLOUD, VK, LIBRARY, ADDONS }
 
+/**
+ * How many tracks' lyrics one session keeps. Enough for the previous ten
+ * records and then some, small enough that the lines never matter to memory.
+ */
+private const val LYRICS_CACHE_TRACKS = 24
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val authStore = AuthStore(app)
@@ -452,6 +458,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var lyricsFor: List<Any>? = null
 
     /**
+     * Lyrics already found for a track, so going back to it costs nothing.
+     *
+     * The lookup fans out over every enabled service and can take seconds;
+     * skipping back a track and watching the strip reload from the network is
+     * the cost the issue #20 described. Keyed by [lyricsLookupKey], so a
+     * different set of sources is a different question and is asked again.
+     * Bounded and access-ordered: a listening session touches dozens of tracks
+     * and a cache that only grows is a leak with extra steps.
+     */
+    private class CachedLyrics(val result: LyricsRepository.Result, val rank: Int)
+
+    private val lyricsCache = object : LinkedHashMap<List<Any>, CachedLyrics>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<List<Any>, CachedLyrics>): Boolean =
+            size > LYRICS_CACHE_TRACKS
+    }
+
+    /**
      * How good the lines currently on screen are — see [lyricsRank].
      *
      * A source that answers in two hundred milliseconds used to sit behind one
@@ -510,6 +533,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lyricsShownRank = -1
         _lyricsSource.value = null
         lyricsJob?.cancel()
+        // Answered from memory before the fan-out below: a track listened to
+        // again in the same session shows its lines on the spot, and the
+        // services are not asked a second time.
+        synchronized(lyricsCache) { lyricsCache[key] }?.let { cached ->
+            lyricsShownRank = cached.rank
+            _lyricsProviderStates.value = LyricsSource.entries.associateWith {
+                if (it == cached.result.source) LyricsProviderState.FOUND else LyricsProviderState.NOT_FETCHED
+            }
+            showLyricsResult(cached.result)
+            return
+        }
         if (sources.isEmpty()) {
             // Switched off, or every source unticked. Nothing to look up, and
             // nothing to say about it — the player drops the lyric strip
@@ -664,6 +698,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _lyrics.value = result.lines
         _lyricsSource.value = result.source
         _lyricsChecked.value = true
+        val key = lyricsFor ?: return
+        if (result.lines.isEmpty()) return
+        synchronized(lyricsCache) {
+            val shown = lyricsCache[key]
+            // Never replace better lines in the cache with worse ones: the
+            // strip keeps the best answer it has seen, and so does its memory.
+            if (shown == null || lyricsShownRank >= shown.rank) {
+                lyricsCache[key] = CachedLyrics(result, lyricsShownRank)
+            }
+        }
     }
 
     private val _account = MutableStateFlow<Account?>(null)
