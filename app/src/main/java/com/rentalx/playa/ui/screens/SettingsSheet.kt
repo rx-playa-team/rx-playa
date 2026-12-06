@@ -62,6 +62,10 @@ fun SettingsScreen(
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onAccountScrobbling: () -> Unit,
+    /** Opens the local (guest) profile editor, when one is in use. */
+    onEditGuestProfile: () -> Unit = {},
+    /** Whether the listener is on a local profile rather than a YouTube account. */
+    guestProfile: Boolean = false,
     onEqualizer: () -> Unit,
     onOpenReplay: () -> Unit,
     onLyricsSources: () -> Unit,
@@ -203,7 +207,12 @@ fun SettingsScreen(
                         signedIn = signedIn,
                         account = account,
                         onSignIn = onSignIn,
-                        onClick = onAccountScrobbling,
+                        // A local profile is somebody's profile, not an invitation
+                        // to sign in: tapping it opens the editor that names and
+                        // pictures it. The Google sheet belonged to this card only
+                        // because the card was never told a local profile existed.
+                        onClick = if (!signedIn && guestProfile) onEditGuestProfile else onAccountScrobbling,
+                        guest = guestProfile,
                     )
                 }
                 item(key = "settings_categories") {

@@ -3955,6 +3955,8 @@ private fun PlayaApp(
                                 },
                                 onSignOut = { viewModel.signOut() },
                                 onAccountScrobbling = { navigator.push(AppRoute.AccountScrobbling) },
+                                onEditGuestProfile = { showGuestProfileEditor = true },
+                                guestProfile = guestProfile,
                                 onEqualizer = { navigator.push(AppRoute.Equalizer) },
                                 onOpenReplay = {
                                     replayLandingPage = ReplayStoryPage.INTRO

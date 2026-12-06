@@ -579,8 +579,8 @@ object AppSettings {
      * VPN: the destination is unchanged and a blocked service stays blocked.
      */
     val dpiBypass = MutableStateFlow(false)
-    /** Smart 3-tier frosted refraction on floating chrome; enabled by default with per-device scaling. */
-    val liquidGlassEnabled = MutableStateFlow(true)
+    /** Smart 3-tier frosted refraction on floating chrome; off until somebody asks for it. */
+    val liquidGlassEnabled = MutableStateFlow(false)
 
     /** Quality tier override for Liquid Glass (auto/full/lite/off). */
     val glassQualityMode = MutableStateFlow(com.rentalx.playa.ui.components.GlassQualityMode.AUTO)
@@ -1227,17 +1227,12 @@ object AppSettings {
         glassQualityMode.value = com.rentalx.playa.ui.components.GlassQualityMode.of(
             prefs.getString(KEY_GLASS_QUALITY_MODE, null),
         )
-        // Enable smart tiered Liquid Glass by default once so flagship, mid-range
-        // and budget hardware all run the appropriate fast tier automatically.
+        // Stock default: off. Turning it on once for everybody was an experiment,
+        // not a default — the appearance stays plain until it is chosen.
         if (!prefs.getBoolean(KEY_LIQUID_GLASS_SMART_V1, false)) {
-            prefs.edit()
-                .putBoolean(KEY_LIQUID_GLASS_SMART_V1, true)
-                .putBoolean(KEY_LIQUID_GLASS_ENABLED, true)
-                .apply()
-            liquidGlassEnabled.value = true
-        } else {
-            liquidGlassEnabled.value = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true)
+            prefs.edit().putBoolean(KEY_LIQUID_GLASS_SMART_V1, true).apply()
         }
+        liquidGlassEnabled.value = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, false)
         zapretPath.value = prefs.getString(KEY_ZAPRET_PATH, "").orEmpty()
         zapretStrategy.value = prefs.getString(KEY_ZAPRET_STRATEGY, "fake_split").orEmpty()
         zapretArgs.value = prefs.getString(KEY_ZAPRET_ARGS, "").orEmpty()
