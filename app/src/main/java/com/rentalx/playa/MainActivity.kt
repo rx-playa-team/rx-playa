@@ -4940,14 +4940,14 @@ private fun PlayaApp(
                                 }
                                 libraryShowAllSwap -> EnterTransition.None togetherWith ExitTransition.None
                                 else -> {
-                                    (slideInHorizontally(
-                                        animationSpec = tween(240, easing = TabTransitionEasing),
-                                        initialOffsetX = { width -> (width * 0.14f).toInt() },
-                                    ) + fadeIn(tween(190))) togetherWith
-                                        (scaleOut(
-                                            animationSpec = tween(220, easing = TabTransitionEasing),
-                                            targetScale = 0.96f,
-                                        ) + fadeOut(tween(160)))
+                                    // Settings sections and every other push used to
+                                    // slide the incoming page a seventh of its width
+                                    // while the outgoing one shrank behind it. Two
+                                    // opaque pages at partial opacity with their own
+                                    // backgrounds read as a torn picture on the
+                                    // sections too — see the tab branch above. A
+                                    // fade-through has nothing to tear.
+                                    fadeIn(tween(190, delayMillis = 40)) togetherWith fadeOut(tween(120))
                                 }
                             }
                         },

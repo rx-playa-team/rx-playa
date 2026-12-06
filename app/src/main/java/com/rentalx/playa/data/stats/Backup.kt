@@ -110,7 +110,7 @@ object Backup {
                 ?: error("Couldn't open that file")
             val file = runCatching { json.decodeFromString(BackupFile.serializer(), text) }
                 .getOrElse { error("That doesn't look like an RX Playa backup") }
-            require(file.app == APP_TAG) { "That backup is from another app" }
+            require(file.app in ACCEPTED_TAGS) { "That backup is from another app" }
             require(file.version <= SCHEMA_VERSION) {
                 "That backup was written by a newer version of RX Playa"
             }
@@ -146,6 +146,16 @@ object Backup {
     )
 
     private const val APP_TAG = "playa"
+
+    /**
+     * Tags a backup may carry and still be ours.
+     *
+     * 1.9.x wrote `bitchord`, and the rename to RX Playa renamed the tag with
+     * the package — which turned every backup a listener had made into "that
+     * backup is from another app". The schema is the same file; the version
+     * check below is what actually protects against an incompatible one.
+     */
+    private val ACCEPTED_TAGS = setOf(APP_TAG, "bitchord")
 
     /**
      * Bump when the shape below stops being readable by an older build. A file
