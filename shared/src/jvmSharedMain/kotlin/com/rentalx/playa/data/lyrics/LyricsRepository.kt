@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -108,6 +110,10 @@ object LyricsRepository {
             return cached
         }
         val running = inFlight[key]
+        // Only the newest track is looked up in earnest: switching tracks faster
+        // than a lookup finishes otherwise leaves one fan-out per track alive,
+        // because they outlive the callers that asked for them.
+        if (running == null) supersedeLiveLookup(key)
         val work = running ?: lookupScope.async {
             try {
                 race(
@@ -165,6 +171,44 @@ object LyricsRepository {
     /** Owns no view: a lookup outlives the screen that asked for it, briefly. */
     private val lookupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * How many sources may be talking to the network at once.
+     *
+     * Asking every source at the same time is the design — a miss on each one
+     * would otherwise cost its own round trip. But each of those calls blocks a
+     * thread for up to six seconds, and fifteen of them starting together on a
+     * slow link is fifteen handshakes on the same socket pool the player is
+     * resolving its own stream on. Four at a time keeps the race short without
+     * the pile-up; see issue #78.
+     */
+    private val networkBudget = Semaphore(MAX_PARALLEL_FETCHES)
+
+    private const val MAX_PARALLEL_FETCHES = 4
+
+    /**
+     * The track whose lookup is the one that matters, as last asked for.
+     *
+     * Guarded by [liveLookupLock] because two screens can ask at once.
+     */
+    private var liveLookup: String? = null
+    private val liveLookupLock = Any()
+
+    /**
+     * Stops the lookup of the track just skipped, so fan-outs cannot accumulate.
+     *
+     * Called only when [key] itself is not already in flight. The answer it was
+     * going to cache is lost, which is the point: it was asked for a track that
+     * is no longer playing, and every source it has not reached yet would spend
+     * the listener's bandwidth on words nobody is waiting for.
+     */
+    private fun supersedeLiveLookup(key: String) {
+        val previous = synchronized(liveLookupLock) {
+            liveLookup.also { liveLookup = key }
+        }
+        if (previous == null || previous == key) return
+        inFlight.remove(previous)?.cancel()
+    }
+
     /** How many answers to keep. Each is a few kilobytes. */
     private const val CACHED_ANSWERS = 120
 
@@ -217,17 +261,19 @@ object LyricsRepository {
             source to async(Dispatchers.IO, start = startMode) {
                 onSourceStarted?.invoke(source)
                 try {
-                    val found = fetch(
-                        source,
-                        videoId,
-                        searchTitle,
-                        searchArtist,
-                        durationMs,
-                        album,
-                        recording,
-                        hit,
-                        documents::get,
-                    )?.let { result(source, it) }
+                    val found = networkBudget.withPermit {
+                        fetch(
+                            source,
+                            videoId,
+                            searchTitle,
+                            searchArtist,
+                            durationMs,
+                            album,
+                            recording,
+                            hit,
+                            documents::get,
+                        )?.let { result(source, it) }
+                    }
                     onSourceResult?.invoke(source, found)
                     found
                 } catch (cancelled: CancellationException) {
