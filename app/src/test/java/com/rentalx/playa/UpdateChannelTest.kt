@@ -90,4 +90,54 @@ class UpdateChannelTest {
         assertNull(AppUpdateChecker.newestOf(listOf(null, null)))
         assertNull(AppUpdateChecker.newestOf(emptyList()))
     }
+
+    @Test
+    fun `the fork's own beta spelling orders above the line it replaced`() {
+        assertEquals(1, AppUpdateChecker.compareVersions("b47v6", "b47v5"))
+        assertEquals(1, AppUpdateChecker.compareVersions("b47v6", "v46b24"))
+        assertEquals("b47v6", AppUpdateChecker.versionToken("RX Playa 2.0.0 - b47v6 beta"))
+    }
+
+    @Test
+    fun `a stated versionCode outranks the names`() {
+        // This fork's betas are `b47v6`, which reads as `v6` — below the `v46b24`
+        // line it replaced — so names alone offered the older 1.9.1 beta to a
+        // phone on 2.0.0. The versionCode each release states settles it.
+        val candidates = listOf(
+            AppUpdateChecker.ReleaseCandidate(version = "v46b24", versionCode = 95),
+            AppUpdateChecker.ReleaseCandidate(version = "v6", versionCode = 108),
+        )
+        assertEquals(1, AppUpdateChecker.chooseNewest(candidates))
+    }
+
+    @Test
+    fun `names decide when no release states a versionCode`() {
+        val candidates = listOf(
+            AppUpdateChecker.ReleaseCandidate(version = "v1.9.5", versionCode = null),
+            AppUpdateChecker.ReleaseCandidate(version = "v46b24", versionCode = null),
+        )
+        assertEquals(1, AppUpdateChecker.chooseNewest(candidates))
+        assertEquals(-1, AppUpdateChecker.chooseNewest(emptyList()))
+    }
+
+    @Test
+    fun `a build that calls itself a beta is one`() {
+        assertEquals(true, AppUpdateChecker.isBetaBuild("2.0.0-b47v6-beta"))
+        assertEquals(true, AppUpdateChecker.isBetaBuild("2.0.0-alpha"))
+        assertEquals(true, AppUpdateChecker.isBetaBuild("1.9.1 v46b24"))
+        assertEquals(false, AppUpdateChecker.isBetaBuild("2.0.0"))
+        assertEquals(false, AppUpdateChecker.isBetaBuild("1.9.1"))
+    }
+
+    @Test
+    fun `a beta build follows its own line until somebody chooses`() {
+        // Untouched switch on a beta build: follow betas, or every pre-release
+        // this fork publishes stays invisible to the phones running it.
+        assertEquals(true, AppUpdateChecker.followsBetas(false, false, "2.0.0-b47v6-beta"))
+        // A switch the listener threw is stored, and wins either way.
+        assertEquals(false, AppUpdateChecker.followsBetas(true, false, "2.0.0-b47v6-beta"))
+        assertEquals(true, AppUpdateChecker.followsBetas(true, true, "2.0.0"))
+        // A stable build on the untouched default stays on the stable channel.
+        assertEquals(false, AppUpdateChecker.followsBetas(false, false, "2.0.0"))
+    }
 }

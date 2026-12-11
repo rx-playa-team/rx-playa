@@ -131,17 +131,23 @@ object AppUpdateChecker {
         return runCatching {
             if (beta) {
                 val list = JSONArray(json)
-                val offered = (0 until list.length())
+                val releases = (0 until list.length())
                     .mapNotNull { list.optJSONObject(it) }
                     .filter { !it.optBoolean("draft", false) }
-                    .map { it to versionOf(it) }
-                // The list comes back newest-created first, which is not the same
-                // as newest by version: a backported stable published after a
-                // beta would win on date and carry the older number. The issue
-                // asks for the newest of the two lines, so the order is ignored
-                // and the versions decide.
-                val newest = newestOf(offered.map { it.second })
-                (offered.firstOrNull { it.second == newest } ?: offered.firstOrNull())?.first
+                // Neither creation order nor the tags alone can answer which
+                // build is newer: this fork numbers its betas `b47v6`, which any
+                // revision counter reads as `v6` — below the `v46b24` line it
+                // replaced — and a backported stable can be published after a
+                // beta while carrying the older number. The versionCode each
+                // release states in its notes is the number Android itself
+                // compares, so it decides whenever the releases carry one.
+                val candidates = releases.map {
+                    ReleaseCandidate(
+                        version = versionOf(it),
+                        versionCode = versionCodeIn(it.optString("body")),
+                    )
+                }
+                releases.getOrNull(chooseNewest(candidates))
             } else {
                 JSONObject(json)
             }
@@ -195,13 +201,21 @@ object AppUpdateChecker {
             prefs = app.getSharedPreferences("playa_settings", Context.MODE_PRIVATE)
             dismissedTag = prefs?.getString(KEY_DISMISSED_UPDATE, null)
         }
+        // A build that calls itself a beta follows the beta line even while the
+        // switch is untouched — see [followsBetas]. A switch the listener threw
+        // is stored, and always wins.
+        val channel = followsBetas(
+            storedChoicePresent = prefs?.contains(KEY_BETA_UPDATES) == true,
+            requested = beta,
+            installed = BuildConfig.VERSION_NAME,
+        )
         // Once a quarter of an hour at most unless asked for. The check runs on
         // every return to the foreground, and without this a flapping connection
         // would mean a GitHub request per resume.
         val now = System.currentTimeMillis()
         val last = prefs?.getLong(KEY_LAST_CHECK, 0L) ?: 0L
         if (!force && now - last < CHECK_INTERVAL_MS) return
-        val release = releaseFrom(beta) ?: return
+        val release = releaseFrom(channel) ?: return
         // Only a successful answer counts as a check. Recording the attempt made
         // a launch without a connection look like an up-to-date phone, and the
         // next attempt was an hour away.
@@ -231,7 +245,7 @@ object AppUpdateChecker {
             // Nothing to install — but the release may be the build the phone is
             // already running, and then its body is what "what's new" shows.
             offerWhatsNew(version, notes)
-            forgetOfferFromOtherChannel(beta)
+            forgetOfferFromOtherChannel(channel)
             return
         }
         val dismissKey = publishedCode?.toString() ?: version ?: tag
@@ -274,7 +288,7 @@ object AppUpdateChecker {
             apkBytes = apkBytes,
             versionCode = publishedCode,
         )
-        offeredChannel = beta
+        offeredChannel = channel
         offeredTag = dismissKey
     }
 
@@ -387,6 +401,9 @@ object AppUpdateChecker {
     private var dismissedTag: String? = null
     private var prefs: android.content.SharedPreferences? = null
     private const val KEY_DISMISSED_UPDATE = "dismissed_update_tag"
+
+    /** The stored answer to [followsBetas]' question, written by the settings switch. */
+    private const val KEY_BETA_UPDATES = "beta_updates"
     private const val KEY_LAST_CHECK = "last_update_check_at"
     private const val CHECK_INTERVAL_MS = 15 * 60 * 1000L
 
@@ -438,10 +455,20 @@ object AppUpdateChecker {
      *
      * "RX Playa v1.9.4" and "rxplaya-v1.9.4-universal.apk" both carry a version
      * and neither *is* one; the comparison needs the run itself.
+     *
+     * This fork's own betas are spelled `b47v6`, and the revision counter would
+     * otherwise read that as a bare `v6` — the wrong name to put in a dialog and
+     * a misleading one to compare. The full spelling wins where it is present.
      */
     internal fun versionToken(text: String): String? =
-        Regex("""v\d+(?:\.\d+)*(?:(?:-?beta|b)\d+)?""", RegexOption.IGNORE_CASE).findAll(text).lastOrNull()?.value
+        BETA_REVISION.find(text)?.value
+            ?: VERSION_RUN.findAll(text).lastOrNull()?.value
             ?: Regex("""beta\d+""", RegexOption.IGNORE_CASE).find(text)?.value
+
+    /** `b47v6` — build line and revision of this fork's beta naming. */
+    private val BETA_REVISION = Regex("""b\d+v\d+""", RegexOption.IGNORE_CASE)
+
+    private val VERSION_RUN = Regex("""v\d+(?:\.\d+)*(?:(?:-?beta|b)\d+)?""", RegexOption.IGNORE_CASE)
 
     /**
      * Which of two versions is newer: -1, 0 or 1.
@@ -474,11 +501,60 @@ object AppUpdateChecker {
     }
 
     /**
+     * One release as the channel chooser sees it.
+     *
+     * [versionCode] is what the release states in its notes (`versionCode: 0190`),
+     * and it is absent for a release that does not say.
+     */
+    internal data class ReleaseCandidate(val version: String?, val versionCode: Int?)
+
+    /**
+     * Which of [candidates] a channel should offer, or -1 for an empty list.
+     *
+     * Releases that state a versionCode settle it among themselves, because that
+     * number is what decides whether Android will install the file at all; only
+     * when none of them states one do the version names decide.
+     */
+    internal fun chooseNewest(candidates: List<ReleaseCandidate>): Int {
+        if (candidates.isEmpty()) return -1
+        val coded = candidates.indices.filter { candidates[it].versionCode != null }
+        if (coded.isNotEmpty()) {
+            return coded.maxByOrNull { candidates[it].versionCode ?: Int.MIN_VALUE } ?: 0
+        }
+        val newest = newestOf(candidates.map { it.version }) ?: return 0
+        return candidates.indexOfFirst { it.version == newest }.coerceAtLeast(0)
+    }
+
+    /**
+     * Whether [version] is a test build rather than a released one.
+     *
+     * The installed build names its channel: `2.0.0-b47v6-beta` is a beta by its
+     * own name, and so is a 1.9.x build numbered the older way (`v46b24`).
+     */
+    internal fun isBetaBuild(version: String): Boolean = PRE_RELEASE_NAME.containsMatchIn(version)
+
+    private val PRE_RELEASE_NAME =
+        Regex("""(?:^|[-._\s])(?:alpha|beta)\d*|\bv\d+b\d+""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Whether this check should read the beta channel.
+     *
+     * A switch the listener threw is an answer and always wins. Before anyone has
+     * touched it there is only the default, and a phone running a beta build is
+     * better served by following its own line: every release this fork publishes
+     * is a pre-release, and GitHub's `latest` never points at one, so a beta
+     * install that read the stable channel could never be offered the next beta —
+     * it sat on b47v5 while b47v6 existed.
+     */
+    internal fun followsBetas(storedChoicePresent: Boolean, requested: Boolean, installed: String): Boolean =
+        if (storedChoicePresent) requested else requested || isBetaBuild(installed)
+
+    /**
      * The newest of [versions], with the ones nobody labelled ignored.
      *
-     * Used by the beta channel, which sees stables and pre-releases together
-     * and has to pick one: "newest" is the highest version by [compareVersions],
-     * not the first in the list. Null when nothing in it carries a version.
+     * Used by a channel that sees stables and pre-releases together and has to
+     * pick one: "newest" is the highest version by [compareVersions], not the
+     * first in the list. Null when nothing in it carries a version.
      */
     internal fun newestOf(versions: List<String?>): String? =
         versions.filterNotNull().maxWithOrNull(::compareVersions)
@@ -519,6 +595,15 @@ object AppUpdateChecker {
 
     internal fun versionOrdinal(name: String): Int {
         val trimmed = name.trim()
+        // `b47v6` spells the same pair the other way round: the build line is the
+        // number and the revision the tie-break. Read as a bare `v6` it sorted
+        // below the `v46b24` line this fork replaced.
+        BETA_REVISION.find(trimmed)?.value?.lowercase()?.let { token ->
+            val parts = token.removePrefix("b").split('v')
+            val line = parts.getOrNull(0)?.toIntOrNull() ?: 0
+            val revisionNumber = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            return line * BETA_UNIT + revisionNumber
+        }
         val revision = Regex("""v(\d+)(?:b(\d+))?""", RegexOption.IGNORE_CASE)
             .findAll(trimmed)
             .lastOrNull()
