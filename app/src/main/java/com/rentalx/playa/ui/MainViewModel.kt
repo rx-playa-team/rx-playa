@@ -50,6 +50,7 @@ import com.rentalx.playa.data.soundcloud.SoundCloudAccountApi
 import com.rentalx.playa.data.vk.VkMusicApi
 import com.rentalx.playa.data.vk.isVkSourceTrack
 import com.rentalx.playa.data.yandex.YandexMusicApi
+import com.rentalx.playa.data.yandex.newestLikedFirstIndices
 import com.rentalx.playa.data.lyrics.EmbeddedLyrics
 import com.rentalx.playa.data.lyrics.LyricLine
 import com.rentalx.playa.data.lyrics.LyricsRepository
@@ -1849,7 +1850,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     val api = YandexMusicApi()
                     val uid = api.account(token).uid
-                    val rows = api.likedTracks(token, uid).map { it.track }
+                    val liked = api.likedTracks(token, uid)
+                    // Yandex hands the liked library back oldest-first, and
+                    // [TrackRatingStore.importLikes] reads the order it is given as
+                    // a ranking: index 0 is stamped newest. Importing the library as
+                    // it arrived is what put the oldest likes on top of Favorites
+                    // (issue #80). Its per-entry timestamps are the order that was
+                    // meant, so they decide.
+                    val rows = newestLikedFirstIndices(liked.map { it.likedAtMs })
+                        .map { liked[it].track }
                     TrackRatingStore.importLikes(
                         ExternalPlaylistImporter.resolve(rows) { _, _ -> }.first,
                     )

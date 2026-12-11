@@ -62,6 +62,19 @@ data class YandexMusicPlaylistTrack(
 ) : ExternalPlaylistTrack
 
 data class YandexLikedTrack(val track: YandexMusicPlaylistTrack, val likedAtMs: Long?)
+
+/**
+ * Indices of [stamps] in the order a liked library is imported in.
+ *
+ * Newest like first, because the importer stamps index 0 as the most recent and
+ * Favorites reads that stamp as the ranking. Entries the service stated no
+ * timestamp for keep the order they arrived in, behind the dated ones.
+ */
+internal fun newestLikedFirstIndices(stamps: List<Long?>): List<Int> =
+    stamps.indices.sortedWith(
+        compareByDescending<Int> { stamps[it] != null }.thenByDescending { stamps[it] ?: 0L },
+    )
+
 data class YandexLikedArtist(val name: String, val likedAtMs: Long?)
 data class YandexHistoryTrack(val track: YandexMusicPlaylistTrack, val listenedDayMs: Long?)
 
