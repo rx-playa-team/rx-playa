@@ -13,8 +13,12 @@ class ChunkedSoundCloudTransportTest {
     fun `SoundCloud AAC and legacy media hosts use bounded ranges`() {
         assertTrue(isSoundCloudMediaHost("playback.media-streaming.soundcloud.cloud"))
         assertTrue(isSoundCloudMediaHost("cf-hls-media.sndcdn.com"))
-        assertFalse(isSoundCloudMediaHost("api-v2.soundcloud.com"))
+        // Signed playlists come from api-media too: the same host family
+        // `isTrustedSoundCloudMediaUrl` accepts, so the same transport.
+        assertTrue(isSoundCloudMediaHost("api-media.soundcloud.com"))
+        assertTrue(isSoundCloudMediaHost("soundcloud.com"))
         assertFalse(isSoundCloudMediaHost("soundcloud.cloud.evil.example"))
+        assertFalse(isSoundCloudMediaHost("soundcloud.com.evil.example"))
     }
 
     @Test

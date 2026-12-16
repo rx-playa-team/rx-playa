@@ -2,9 +2,10 @@ package com.rentalx.playa.data.soundcloud
 
 import android.net.Uri
 import com.rentalx.playa.data.Http
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -60,23 +61,41 @@ internal object SoundCloudPlayback {
             // SoundCloud. It survives public web-client-id rotation and can also
             // represent account-visible tracks. Public mode below remains fully
             // functional when no OAuth application has been configured.
-            val official = runCatching { SoundCloudAccountApi.officialStream(sourceUrl) }.getOrNull()
+            //
+            // Nothing here may swallow cancellation. `runCatching` catches
+            // Throwable, so it used to turn the caller's `withTimeout` (20s in
+            // PlaybackService) into an ordinary failure and keep going: the
+            // timeout never fired, resolve walked every transcoding and then the
+            // YouTube fallback — another two minutes — on a track that was
+            // already lost. Every refusal below is an `Exception`; cancellation
+            // is rethrown first.
+            val official = try {
+                SoundCloudAccountApi.officialStream(sourceUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
             if (official != null) {
-                runCatching {
+                try {
                     val manifestUrl = SoundCloudManifestStore.prepare(
                         signedUrl = official.url,
                         durationMs = official.durationMs,
                         headers = PLAYBACK_HEADERS,
                     )
-                    SoundCloudStream(
+                    val resolved = SoundCloudStream(
                         url = manifestUrl,
                         bitrateKbps = official.bitrateKbps,
                         mimeType = "application/x-mpegURL",
                         headers = PLAYBACK_HEADERS,
                     )
-                }.getOrNull()?.let { resolved ->
                     cache[sourceUrl] = Cached(resolved, System.currentTimeMillis())
                     return@withLock resolved
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The account stream is a preference, not the only route:
+                    // fall through to the public transcodings below.
                 }
             }
             // NewPipe 0.26.3 ignores SoundCloud's aac_96k transcoding and
@@ -85,29 +104,23 @@ internal object SoundCloudPlayback {
             // on networks where only the desktop host is filtered. The mobile
             // API gives us both AAC variants without touching that page.
             val metadata = parseSoundCloudPlaybackMetadata(SoundCloudApi.resolve(sourceUrl))
-            var lastFailure: Throwable? = null
-            val resolved = metadata.transcodings
-                .sortedWith(compareBy<SoundCloudTranscoding>(::soundCloudTranscodingRank))
-                .firstNotNullOfOrNull { transcoding ->
-                    runCatching {
-                        val url = SoundCloudApi.signedStreamUrl(
-                            transcoding.endpoint,
-                            metadata.trackAuthorization,
-                        )
-                        val manifestUrl = SoundCloudManifestStore.prepare(
-                            signedUrl = url,
-                            durationMs = metadata.durationMs,
-                            headers = PLAYBACK_HEADERS,
-                        )
-                        SoundCloudStream(
-                            url = manifestUrl,
-                            bitrateKbps = soundCloudBitrateKbps(transcoding.preset),
-                            mimeType = "application/x-mpegURL",
-                            headers = PLAYBACK_HEADERS,
-                        )
-                    }.onFailure { lastFailure = it }.getOrNull()
-                }
-                ?: throw IOException("No public SoundCloud HLS stream is available", lastFailure)
+            val resolved = soundCloudStreamFrom(metadata.transcodings) { transcoding ->
+                val url = SoundCloudApi.signedStreamUrl(
+                    transcoding.endpoint,
+                    metadata.trackAuthorization,
+                )
+                val manifestUrl = SoundCloudManifestStore.prepare(
+                    signedUrl = url,
+                    durationMs = metadata.durationMs,
+                    headers = PLAYBACK_HEADERS,
+                )
+                SoundCloudStream(
+                    url = manifestUrl,
+                    bitrateKbps = soundCloudBitrateKbps(transcoding.preset),
+                    mimeType = "application/x-mpegURL",
+                    headers = PLAYBACK_HEADERS,
+                )
+            }
             cache[sourceUrl] = Cached(resolved, System.currentTimeMillis())
             if (cache.size > MAX_CACHE_ENTRIES) cache.clear()
             resolved
@@ -149,11 +162,14 @@ internal fun parseSoundCloudPlaybackMetadata(root: JsonObject): SoundCloudPlayba
         val endpoint = row.string("url")?.takeIf(::isTrustedSoundCloudApiUrl) ?: return@mapNotNull null
         val protocol = format.string("protocol") ?: return@mapNotNull null
         if (protocol != "hls") return@mapNotNull null
+        val preset = row.string("preset").orEmpty()
+        val mimeType = format.string("mime_type")
+        if (!isSoundCloudFmp4Transcoding(preset, mimeType)) return@mapNotNull null
         SoundCloudTranscoding(
             endpoint = endpoint,
-            preset = row.string("preset").orEmpty(),
+            preset = preset,
             protocol = protocol,
-            mimeType = format.string("mime_type"),
+            mimeType = mimeType,
         )
     }
     if (transcodings.isEmpty()) throw IOException("No public SoundCloud HLS stream is available")
@@ -161,6 +177,49 @@ internal fun parseSoundCloudPlaybackMetadata(root: JsonObject): SoundCloudPlayba
         ?: throw IOException("SoundCloud track duration is unavailable")
     return SoundCloudPlaybackMetadata(root.string("track_authorization"), transcodings, durationMs)
 }
+
+/**
+ * The first stream [open] makes out of [transcodings], best-ranked first.
+ *
+ * The point of pulling this out of [SoundCloudPlayback.resolve] is the one rule
+ * worth testing without a network: a preset that refuses is not the track's
+ * verdict and the next rung is tried, but cancellation never is a refusal.
+ * `runCatching` caught everything here, including the caller's `withTimeout`,
+ * so a track that had already blown its twenty seconds quietly went on to try
+ * every remaining preset and then the two-minute YouTube fallback.
+ */
+internal suspend fun soundCloudStreamFrom(
+    transcodings: List<SoundCloudTranscoding>,
+    open: suspend (SoundCloudTranscoding) -> SoundCloudStream,
+): SoundCloudStream {
+    var lastFailure: Throwable? = null
+    return transcodings
+        .sortedWith(compareBy<SoundCloudTranscoding>(::soundCloudTranscodingRank))
+        .firstNotNullOfOrNull { transcoding ->
+            try {
+                open(transcoding)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+                null
+            }
+        }
+        ?: throw IOException("No public SoundCloud HLS stream is available", lastFailure)
+}
+
+/**
+ * Whether [SoundCloudManifestStore] can rebuild the playlist behind a
+ * transcoding.
+ *
+ * The store reads the init segment out of `#EXT-X-MAP` and expects
+ * `dataNNN.m4s` media fragments: AAC in fMP4. SoundCloud publishes its legacy
+ * mp3 and Opus renditions under the same `hls` protocol, and each of those
+ * cost a signed-URL round trip and a manifest read before failing on the very
+ * line the store needs, so they are refused while the metadata is parsed.
+ */
+internal fun isSoundCloudFmp4Transcoding(preset: String, mimeType: String?): Boolean =
+    mimeType.orEmpty().contains("mp4", ignoreCase = true) || preset.startsWith("aac")
 
 internal fun soundCloudTranscodingRank(stream: SoundCloudTranscoding): Int = when {
     stream.preset.startsWith("aac_160k") -> 0
@@ -276,6 +335,12 @@ internal object SoundCloudManifestStore {
             return null
         }
         return entry.bytes
+    }
+
+    /** [bytes] for a URL held as a string, which is what a download route has. */
+    fun bytes(url: String): ByteArray? {
+        if (!url.startsWith("$SCHEME://")) return null
+        return bytes(Uri.parse(url))
     }
 
     internal const val SCHEME = "rx-sc-manifest"

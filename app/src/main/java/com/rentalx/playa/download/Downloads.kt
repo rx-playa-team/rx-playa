@@ -1410,8 +1410,14 @@ object Downloads {
                     mimeType = "application/vnd.apple.mpegurl",
                     describe = "SoundCloud ${stream.bitrateKbps}kbps HLS",
                     offlineHls = Manifest(stream.url, stream.headers),
-                    write = { sink, onProgress ->
-                        Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
+                    write = { _, _ ->
+                        // Unreachable in practice: [transfer] saves [offlineHls]
+                        // and never asks a manifest route to write a file. The
+                        // old body called [Downloader.fetchDirect] with the
+                        // synthesised `rx-sc-manifest://` URL, which OkHttp
+                        // rejects before any request — a failure that could only
+                        // ever be reached by the route this one does not take.
+                        error("SoundCloud HLS is saved as an offline package")
                     },
                 )
             } else {
@@ -1735,22 +1741,45 @@ object Downloads {
      * refusal is one of the cases below.
      */
     private fun Exception.friendly(context: Context): String {
-        val text = message.orEmpty()
+        val failure = downloadFailure(this)
+        return failure.detail?.let { context.getString(failure.messageRes, it) }
+            ?: context.getString(failure.messageRes)
+    }
+
+    /**
+     * What [friendly] says for [error]: which string, and the one number some
+     * of them carry.
+     *
+     * Chosen by what went wrong rather than by what the exception chose to say,
+     * and matched on text because the refusals come from layers with no shared
+     * type — OkHttp's URL parser, the stream resolver, the downloader. Kept out
+     * of [friendly] so the mapping can be tested without a [Context].
+     */
+    internal fun downloadFailure(error: Exception): DownloadFailureText {
+        val text = error.message.orEmpty()
         val status = HTTP_STATUS.find(text)?.groupValues?.get(1)?.toIntOrNull()
         return when {
-            status in EXPIRED_CODES -> context.getString(R.string.download_failed_expired)
-            status == 429 -> context.getString(R.string.download_failed_wait)
-            status != null && status >= 500 -> context.getString(R.string.download_failed_source, status)
+            status in EXPIRED_CODES -> DownloadFailureText(R.string.download_failed_expired)
+            status == 429 -> DownloadFailureText(R.string.download_failed_wait)
+            status != null && status >= 500 ->
+                DownloadFailureText(R.string.download_failed_source, status)
             // A SoundCloud track's stream is a manifest this app synthesises and
             // serves itself, so there is no file behind the URL to fetch: the
             // downloader says so in the only words it has.
             text.contains("rx-sc-manifest") || text.contains("Expected URL scheme") ->
-                context.getString(R.string.download_failed_unsupported)
-            text.contains("No downloadable audio") ->
-                context.getString(R.string.download_failed_no_audio)
-            else -> context.getString(R.string.download_failed_generic)
+                DownloadFailureText(R.string.download_failed_unsupported)
+            // "This track isn't available to download — no matching copy was
+            // found" is [playableVideoId]'s refusal, and "No downloadable
+            // audio for this track" the stream resolver's. Both mean the same
+            // thing to a listener: nothing here can be saved.
+            text.contains("No downloadable audio") || text.contains("no matching copy") ->
+                DownloadFailureText(R.string.download_failed_no_audio)
+            else -> DownloadFailureText(R.string.download_failed_generic)
         }
     }
+
+    /** One user-facing string, and the number to substitute into it if it has one. */
+    internal data class DownloadFailureText(val messageRes: Int, val detail: Int? = null)
 
     /**
      * How long the source lookup may hold a download up before it goes to

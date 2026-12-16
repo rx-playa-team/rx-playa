@@ -283,8 +283,13 @@ class ChunkedDataSource(
 
 internal fun isSoundCloudMediaHost(raw: String?): Boolean {
     val host = raw?.trim()?.lowercase()?.trimEnd('.').orEmpty()
+    // Kept in step with `isTrustedSoundCloudMediaUrl`, which trusts
+    // `soundcloud.com` as well: some signed playlists are served straight from
+    // `api-media.soundcloud.com`, and those were the ones left on an unbounded
+    // read — which is exactly the response that stalls.
     return host == "soundcloud.cloud" || host.endsWith(".soundcloud.cloud") ||
-        host == "sndcdn.com" || host.endsWith(".sndcdn.com")
+        host == "sndcdn.com" || host.endsWith(".sndcdn.com") ||
+        host == "soundcloud.com" || host.endsWith(".soundcloud.com")
 }
 
 internal fun contentRangeTotal(headers: Map<String, List<String>>): Long? {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.rentalx.playa.data.Http
 import com.rentalx.playa.data.lyrics.WORD_LYRICS_FIELD
+import com.rentalx.playa.data.soundcloud.SoundCloudManifestStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -34,34 +35,34 @@ internal object OfflineHls {
             fun request(target: String) = Request.Builder().url(target).apply {
                 headers.forEach { (name, value) -> header(name, value) }
             }.build()
-            val playlist = Http.client.newCall(request(url)).execute().use { response ->
-                if (!response.isSuccessful) error("HLS playlist failed (HTTP ${response.code})")
-                response.body?.string() ?: error("Empty HLS playlist")
-            }
+            // A SoundCloud stream arrives as `rx-sc-manifest://`: a playlist
+            // this app synthesised and holds in memory, with no HTTP response
+            // behind it. Asking OkHttp for it — which is what this did — threw
+            // `Expected URL scheme 'http' or 'https'` before a byte was read, so
+            // every SoundCloud download failed. Its fragments are ordinary
+            // signed CDN URLs and are fetched exactly as any other are.
+            val playlist = SoundCloudManifestStore.bytes(url)?.decodeToString()
+                ?: Http.client.newCall(request(url)).execute().use { response ->
+                    if (!response.isSuccessful) error("HLS playlist failed (HTTP ${response.code})")
+                    response.body?.string() ?: error("Empty HLS playlist")
+                }
             if (!playlist.startsWith("#EXTM3U")) error("Invalid HLS playlist")
             if (playlist.contains("#EXT-X-KEY:") && !playlist.contains("METHOD=NONE")) {
                 error("Encrypted HLS cannot be saved")
             }
-            val base = url.toHttpUrlOrNull() ?: error("Invalid HLS URL")
-            val references = playlist.lineSequence().map(String::trim).filter {
-                it.isNotEmpty() && !it.startsWith('#')
-            }.toMutableList()
-            Regex("""#EXT-X-MAP:.*URI=\"([^\"]+)\"""").find(playlist)?.groupValues?.get(1)?.let {
-                references.add(0, it)
-            }
-            if (references.isEmpty()) error("HLS playlist has no fragments")
+            val fragments = offlineHlsFragments(playlist, url)
+            if (fragments.isEmpty()) error("HLS playlist has no fragments")
             val localNames = linkedMapOf<String, String>()
-            references.distinct().forEachIndexed { index, remote ->
+            fragments.forEachIndexed { index, fragment ->
                 coroutineContext.ensureActive()
-                val target = base.resolve(remote)?.toString() ?: error("Invalid HLS fragment")
                 val local = "segment-${index.toString().padStart(5, '0')}.m4s"
-                Http.client.newCall(request(target)).execute().use { response ->
+                Http.client.newCall(request(fragment.url)).execute().use { response ->
                     if (!response.isSuccessful) error("HLS fragment failed (HTTP ${response.code})")
                     response.body?.byteStream()?.use { input -> File(root, local).outputStream().use(input::copyTo) }
                         ?: error("Empty HLS fragment")
                 }
-                localNames[remote] = local
-                onProgress((index + 1).toLong(), references.distinct().size.toLong())
+                localNames[fragment.reference] = local
+                onProgress((index + 1).toLong(), fragments.size.toLong())
             }
             val localPlaylist = playlist
                 .replace(Regex("""(URI=\")([^\"]+)(\")""")) { match ->
@@ -76,5 +77,32 @@ internal object OfflineHls {
             root.deleteRecursively()
             throw e
         }
+    }
+}
+
+/** One fragment a playlist names: as written in it, and as it must be fetched. */
+internal data class OfflineHlsFragment(val reference: String, val url: String)
+
+/**
+ * The fragments [playlist] names — its init segment first, then its media —
+ * resolved to the URLs they are actually fetched from.
+ *
+ * [playlistUrl] supplies the base relative fragments hang off. A playlist this
+ * app synthesised itself has no fetchable base, because `rx-sc-manifest` is not
+ * an HTTP scheme; every fragment in it is already absolute, so the first of
+ * them stands in for the base.
+ */
+internal fun offlineHlsFragments(playlist: String, playlistUrl: String): List<OfflineHlsFragment> {
+    val references = playlist.lineSequence().map(String::trim).filter {
+        it.isNotEmpty() && !it.startsWith('#')
+    }.toMutableList()
+    Regex("""#EXT-X-MAP:.*URI=\"([^\"]+)\"""").find(playlist)?.groupValues?.get(1)?.let {
+        references.add(0, it)
+    }
+    val base = playlistUrl.toHttpUrlOrNull() ?: references.firstNotNullOfOrNull { it.toHttpUrlOrNull() }
+    return references.distinct().map { reference ->
+        val url = base?.resolve(reference)?.toString() ?: reference.toHttpUrlOrNull()?.toString()
+            ?: error("Invalid HLS fragment")
+        OfflineHlsFragment(reference, url)
     }
 }
