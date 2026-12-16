@@ -547,7 +547,10 @@ internal fun parseTrackPage(root: JsonObject): Triple<List<SpotifyTrack>, Int, I
             title = title,
             artist = artist,
             album = album?.str("name"),
-            durationMs = data.obj("duration")?.int("totalMilliseconds") ?: 0,
+            // The playlist page carries `trackDuration`; `duration` is the shape
+            // the liked page uses. Reading only the latter left every row at 0,
+            // and a zero runtime turns the matcher's length veto off (issue #86).
+            durationMs = (data.obj("trackDuration") ?: data.obj("duration"))?.int("totalMilliseconds") ?: 0,
             imageUrl = album?.obj("coverArt")?.arr("sources")?.lastUrl(),
             artists = artistNames,
         )

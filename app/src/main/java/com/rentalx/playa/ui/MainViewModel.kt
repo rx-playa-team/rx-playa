@@ -3116,7 +3116,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun platformIdentityPriority(song: Song): Int = when {
-        song.isSpotifySourceTrack || song.playbackSource == "Spotify" -> 3
+        // A Spotify row is metadata, not a stream: it only becomes playable
+        // after a matching lookup, and ranking it above the playable row it
+        // duplicates meant a working result could be replaced by one that taps
+        // into "not found" (issue #86). It stays only when nothing else carries
+        // the recording.
+        song.isSpotifySourceTrack || song.playbackSource == "Spotify" -> 0
         song.videoId.startsWith("soundcloud:") || song.playbackSource == "SoundCloud" -> 2
         song.isVkSourceTrack || song.playbackSource == "VK Music" -> 2
         else -> 1
@@ -4698,21 +4703,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun resolveHomeSong(item: ShelfItem): Result<Song> = personalizedHome.resolve(item)
 
     /**
+     * Resolved Spotify rows, hit and miss alike, for as long as the process lives.
+     *
+     * A tap that is not cached costs a strict lookup plus two YouTube searches;
+     * the same row is tapped again right after, from the playlist page or the
+     * search. A miss is kept too: the catalogue had no copy a moment ago, and
+     * re-asking it on every tap is the slow dead end this replaces.
+     */
+    private val spotifyResolutions = ConcurrentHashMap<String, java.util.Optional<Song>>()
+
+    /**
      * Keeps Spotify's identity and presentation while resolving a strictly
      * matching stream that RX Playa is legally able to play itself.
      */
     suspend fun resolveSpotifySourceSong(song: Song): Song? {
         if (!song.isSpotifySourceTrack) return song
-        val match = ExternalPlaylistImporter.match(
-            BasicExternalPlaylistTrack(
-                title = song.title,
-                artist = song.artist,
-                album = song.albumName,
-                durationMs = song.durationMillis(),
-                coverUrl = song.thumbnailUrl,
-            ),
-        ) ?: return null
-        return match.copy(
+        spotifyResolutions[song.videoId]?.let { return it.orElse(null) }
+        val track = BasicExternalPlaylistTrack(
+            title = song.title,
+            artist = song.artist,
+            album = song.albumName,
+            durationMs = song.durationMillis(),
+            coverUrl = song.thumbnailUrl,
+        )
+        val match = ExternalPlaylistImporter.match(track) ?: spotifyLooseFallback(track)
+        val resolved = match?.copy(
             title = song.title,
             artist = song.artist,
             thumbnailUrl = song.thumbnailUrl ?: match.thumbnailUrl,
@@ -4723,7 +4738,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             playbackSourceType = song.playbackSourceType,
             playbackSourceId = song.playbackSourceId,
         )
+        if (spotifyResolutions.size >= spotifyResolutionLimit) spotifyResolutions.clear()
+        spotifyResolutions[song.videoId] = java.util.Optional.ofNullable(resolved)
+        return resolved
     }
+
+    /**
+     * A second, softer look at a Spotify row the strict match refused.
+     *
+     * [TrackMatcher.looseHit] only bends as far as the same artist with any
+     * runtime — an extended mix credited to the act itself — and still refuses
+     * another artist, the same rung SoundCloud rows already had. Without it
+     * half a Spotify playlist read as unplayable (issue #86).
+     */
+    private suspend fun spotifyLooseFallback(track: BasicExternalPlaylistTrack): Song? =
+        runCatching {
+            val rows = YtMusicRepository.songCandidates(track.title, track.artist)
+            val target = TrackMatcher.Target(
+                title = track.title,
+                artist = track.artist,
+                durationSec = track.durationMs.takeIf { it > 0L }?.div(1000L)?.toInt(),
+                album = track.album,
+            )
+            TrackMatcher.looseHit(rows, target)
+        }.getOrNull()
+
+    private val spotifyResolutionLimit = 256
 
     /** Strict playable copy used only when SoundCloud's own CDN fails its probe. */
     suspend fun resolveSoundCloudFallback(song: Song): Song? {

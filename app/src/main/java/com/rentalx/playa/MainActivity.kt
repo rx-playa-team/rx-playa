@@ -2611,11 +2611,18 @@ private fun PlayaApp(
                 viewModel.resolveSpotifySourceSong(song)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                // A failed lookup is logged rather than folded into "no match":
+                // the notice is the same, but a network failure leaves a trace.
+                android.util.Log.w("Playa", "Spotify resolve failed for ${song.videoId}", e)
                 null
             }
             if (playable == null) {
-                showQueueNotice(context.getString(R.string.no_tracks_here))
+                // The old text said "no tracks here" for three different causes
+                // (strict match refused, no loose hit, lookup threw) and sent the
+                // listener looking at an empty list they had just seen populated
+                // (issue #86). This names the catalogue that could not serve it.
+                showQueueNotice(context.getString(R.string.spotify_track_unavailable))
             } else {
                 action(playable)
             }
