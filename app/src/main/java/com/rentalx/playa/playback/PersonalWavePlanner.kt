@@ -139,10 +139,32 @@ internal object PersonalWavePlanner {
         """\b(karaoke|cover|tribute|nightcore|8d|sped ?up|speed ?up|slowed|reverb|""" +
             """instrumental|ringtone|mashup|reaction|lyrics? ?video|phonk|brazil|brasil|""" +
             """br ?funk|funk ?brasileiro|tiktok|meme|remix|bootleg|flip|""" +
-            """mixtape|1 ?hour|hour-?long|loop|suno|udio|нейросет\w*|нейро-|""" +
+            """mixtape|1 ?hour|hour-?long|loop|suno|udio|нейросет\p{L}*|нейро-|""" +
             """ai ?cover|ai[ -]generated|ai ?song)\b""",
         RegexOption.IGNORE_CASE,
     )
+
+    /**
+     * AI-upload spellings the word-bounded list above cannot reach.
+     *
+     * A neural generation that bothers to label itself writes "(AI)", "[AI]",
+     * "AI Music", "AI voice", "neural…", "GPT" or a bare "ИИ" — the bracket
+     * forms have no word boundary before them, and the rest were simply never
+     * listed. None of these collides with ordinary titles.
+     */
+    private val AI_EDIT = Regex(
+        """\(ai\)|\[ai\]|\b(?:ai ?(?:music|voice|vocals|version|remix|edit|mashup)|neural\w*|gpt)\b|""" +
+            """(?<![\p{L}])ии(?![\p{L}])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Whether [text] — a title or an artist name — marks an edit, re-upload or neural upload. */
+    internal fun isBannedEditionText(text: String): Boolean {
+        // Lowercased here because Java's IGNORE_CASE folds ASCII only: "Нейросеть"
+        // with a capital letter slipped past the Cyrillic markers.
+        val lower = text.lowercase()
+        return BANNED_EDITION.containsMatchIn(lower) || AI_EDIT.containsMatchIn(lower)
+    }
 
     /** Chart and playlist filler, by title. */
     private val CHART_FILLER = Regex(
@@ -324,12 +346,12 @@ internal object PersonalWavePlanner {
         val runtime = song.durationMillis()
         if (runtime in 1 until MIN_TRACK_MS) return "короче минуты" to true
         if (runtime > MAX_TRACK_MS) return "длиннее 15 минут" to true
-        if (BANNED_EDITION.containsMatchIn(song.title)) return "перезалив/эдит (${editionWord(song.title)})" to true
+        if (isBannedEditionText(song.title)) return "перезалив/эдит (${editionWord(song.title)})" to true
         // The uploader's own name gives them away even when the title is clean:
         // "Sewerslvt slowed", "Nightcore Channel", "MC Phonkzilla". A liked
         // artist whose *name* carries such a word is left alone — that is their
         // name, not an edit of somebody else's song.
-        if (artist !in input.likedArtists && BANNED_EDITION.containsMatchIn(song.artist)) {
+        if (artist !in input.likedArtists && isBannedEditionText(song.artist)) {
             return "канал-перезалив (${editionWord(song.artist)})" to true
         }
         if (CHART_FILLER.containsMatchIn(song.title)) return "чарт/сборник в названии" to true

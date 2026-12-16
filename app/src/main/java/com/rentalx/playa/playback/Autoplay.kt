@@ -117,20 +117,28 @@ private val YOUTUBE_VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
  * only bites when the credit does not match the seed's: an artist's own slowed
  * edit is still their song, and a listener whose taste is built on those edits
  * would otherwise lose exactly what they asked for.
+ *
+ * The marker list now lives in [PersonalWavePlanner.isBannedEditionText]: the
+ * two copies had drifted apart, and the planner's is the fuller one.
  */
-private val STRANGER_EDIT = Regex(
-    """\b(karaoke|cover|tribute|nightcore|8d|sped ?up|speed ?up|slowed|reverb|""" +
-        """instrumental|ringtone|mashup|reaction|lyrics? video|phonk|brazil|brasil|""" +
-        """br ?funk|funk ?brasileiro|tiktok|meme|suno|udio|нейросет\w*|нейро-|""" +
-        """ai ?cover|ai[ -]generated|ai ?song)\b""",
-    RegexOption.IGNORE_CASE,
-)
-
 private fun isStrangerEdit(candidate: Song, seed: Song): Boolean {
-    if (STRANGER_EDIT.containsMatchIn(seed.title)) return false
-    if (!STRANGER_EDIT.containsMatchIn(candidate.title)) return false
+    if (PersonalWavePlanner.isBannedEditionText(seed.title)) return false
+    if (!PersonalWavePlanner.isBannedEditionText(candidate.title)) return false
     return !TrackMatcher.sharesArtist(seed.artist, candidate.artist)
 }
+
+/**
+ * Whether a wave never recommends [candidate]: an edit, re-upload or neural
+ * upload, judged on its own title and artist.
+ *
+ * Unlike [isStrangerEdit] this does not bend for a seed that carries the marker
+ * itself, nor for a candidate whose artist matches the seed's — which is
+ * exactly how neural covers sharing the act leaked into «волна по треку»
+ * (issue #87). The planner's own pass is the same marker list.
+ */
+internal fun isUnwantedWaveUpload(candidate: Song): Boolean =
+    PersonalWavePlanner.isBannedEditionText(candidate.title) ||
+        PersonalWavePlanner.isBannedEditionText(candidate.artist)
 
 /**
  * Whether AutoPlay is on for the music this device is playing.
@@ -495,6 +503,7 @@ private suspend fun fetchTrackWavePool(
     }
     val sourceJob = async { SourceRadio.relatedDiverse(seed, neighbors, targetSize.coerceAtLeast(12)) }
     val firstHop = (ytJob.await() + sourceJob.await())
+        .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { isStrangerEdit(it, seed) }
         .distinctBy { it.videoId }
 
@@ -522,6 +531,7 @@ private suspend fun fetchTrackWavePool(
         emptyList()
     }
     (firstHop + secondHop)
+        .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { isStrangerEdit(it, seed) }
         .distinctBy { it.videoId }
 }
@@ -534,6 +544,7 @@ private fun filterWaveCandidates(
     limit: Int,
 ): List<Song> {
     val strict = candidates.asSequence()
+        .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { TrackRatingStore.isDisliked(it, disliked) }
         .filterNot { c -> existing.any { QueueBuilder.isSameRecording(it, c) } }
         .filterNot {
@@ -546,6 +557,7 @@ private fun filterWaveCandidates(
     if (strict.isNotEmpty()) return strict
     // Never repeat what is already queued, even when relaxing the long-term window.
     return candidates.asSequence()
+        .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { TrackRatingStore.isDisliked(it, disliked) }
         .filterNot { c -> existing.any { QueueBuilder.isSameRecording(it, c) } }
         .distinctBy { PersonalWavePlanner.recordingKey(it) }
@@ -695,6 +707,7 @@ suspend fun loadPersonalWave(
         // Thin profile (e.g. only 1-2 seeds so multi-radio consensus < 2): supplement
         // cleanly from gathered radios while keeping dedup, disliked & artist caps intact.
         val allGathered = (personalRotor + prefetchedRadios.values.flatten())
+            .filterNot { isUnwantedWaveUpload(it) }
             .filterNot {
                 !ignoreRecent && (
                     it.videoId in recentVideoIds ||

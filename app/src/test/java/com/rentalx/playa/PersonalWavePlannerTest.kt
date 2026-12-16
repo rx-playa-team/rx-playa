@@ -111,6 +111,12 @@ class PersonalWavePlannerTest {
             neighbour("j${seed.videoId}-8", "Summer Dance", "Mainstream Pop Singer"),
             neighbour("j${seed.videoId}-9", "Interlude", "Sewerslvt", 20),
             neighbour("j${seed.videoId}-10", "hour-long mixtape", "Some Uploader"),
+            // Neural generations: the marker-only ones, an "(AI)" parenthesised
+            // tag, a clean-title upload by an AI-named account, and a same-act
+            // cover the old isStrangerEdit let through (issue #87).
+            neighbour("j${seed.videoId}-11", "Restlessness (AI)", "Sewerslvt"),
+            neighbour("j${seed.videoId}-12", "Xtal AI Music", "Suno AI"),
+            neighbour("j${seed.videoId}-13", "Summer Dance", "Нейросеть поёт"),
         )
         return kin + neighbours + junk
     }
@@ -188,6 +194,11 @@ class PersonalWavePlannerTest {
             )
             val artist = normalizedArtistName(pick.song.artist)
             assertTrue("no banned edition may pass: ${pick.song.title}", !banned.containsMatchIn(pick.song.title))
+            assertTrue(
+                "no neural upload may pass: ${pick.song.artist} — ${pick.song.title}",
+                !PersonalWavePlanner.isBannedEditionText(pick.song.title) &&
+                    !PersonalWavePlanner.isBannedEditionText(pick.song.artist),
+            )
             assertTrue(
                 "every pick is from a liked or radio-confirmed artist: ${pick.song.artist}",
                 artist in allowed || artist in confirmed,

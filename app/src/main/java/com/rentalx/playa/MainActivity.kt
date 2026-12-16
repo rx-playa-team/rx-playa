@@ -178,6 +178,7 @@ import com.rentalx.playa.playback.RX_WAVE_SOURCE_ID
 import com.rentalx.playa.playback.autoplaySupplierId
 import com.rentalx.playa.playback.contextEntryKey
 import com.rentalx.playa.playback.isRxWaveTrack
+import com.rentalx.playa.playback.isUnwantedWaveUpload
 import androidx.core.net.toUri
 import com.rentalx.playa.data.model.SearchFilter
 import com.rentalx.playa.data.model.SearchResult
@@ -2449,6 +2450,7 @@ private fun PlayaApp(
                 }.getOrDefault(emptyList())
                 val playableQuick = quick
                     .filterNot { it.videoId in inQueue }
+                    .filterNot { isUnwantedWaveUpload(it) }
                     .filterNot { TrackRatingStore.isDisliked(it, disliked) }
                     .distinctBy { PersonalWavePlanner.recordingKey(it) }
                 val strictQuick = playableQuick.filterNot {
