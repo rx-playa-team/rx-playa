@@ -201,20 +201,22 @@ object AppUpdateChecker {
             prefs = app.getSharedPreferences("playa_settings", Context.MODE_PRIVATE)
             dismissedTag = prefs?.getString(KEY_DISMISSED_UPDATE, null)
         }
-        // A build that calls itself a beta follows the beta line even while the
-        // switch is untouched — see [followsBetas]. A switch the listener threw
-        // is stored, and always wins.
+        // A beta build always follows its own line, whatever the switch says:
+        // every release this fork publishes is a pre-release, so the stable
+        // channel has nothing newer to offer it — reading a stored "off" there
+        // left the phone on b47v6 with b47v7 published and no prompt at all.
         val channel = followsBetas(
-            storedChoicePresent = prefs?.contains(KEY_BETA_UPDATES) == true,
             requested = beta,
             installed = BuildConfig.VERSION_NAME,
         )
         // Once a quarter of an hour at most unless asked for. The check runs on
         // every return to the foreground, and without this a flapping connection
-        // would mean a GitHub request per resume.
+        // would mean a GitHub request per resume. A stamp from the future is a
+        // clock that was wrong when the last check ran: trusting it would
+        // silence updates until the phone's time caught up, so it counts as due.
         val now = System.currentTimeMillis()
         val last = prefs?.getLong(KEY_LAST_CHECK, 0L) ?: 0L
-        if (!force && now - last < CHECK_INTERVAL_MS) return
+        if (!checkDue(now, last, force)) return
         val release = releaseFrom(channel) ?: return
         // Only a successful answer counts as a check. Recording the attempt made
         // a launch without a connection look like an up-to-date phone, and the
@@ -401,9 +403,6 @@ object AppUpdateChecker {
     private var dismissedTag: String? = null
     private var prefs: android.content.SharedPreferences? = null
     private const val KEY_DISMISSED_UPDATE = "dismissed_update_tag"
-
-    /** The stored answer to [followsBetas]' question, written by the settings switch. */
-    private const val KEY_BETA_UPDATES = "beta_updates"
     private const val KEY_LAST_CHECK = "last_update_check_at"
     private const val CHECK_INTERVAL_MS = 15 * 60 * 1000L
 
@@ -537,17 +536,27 @@ object AppUpdateChecker {
         Regex("""(?:^|[-._\s])(?:alpha|beta)\d*|\bv\d+b\d+""", RegexOption.IGNORE_CASE)
 
     /**
+     * Whether a check is due at [now], given the last stamp [last].
+     *
+     * [last] in the future means the clock was ahead when it was written (or
+     * has been set back since). Subtracting it would keep the check throttled
+     * for as long as the error lasts — a phone with a wrong date got no update
+     * prompts at all — so a negative interval is due right away.
+     */
+    internal fun checkDue(now: Long, last: Long, force: Boolean): Boolean =
+        force || now - last !in 0 until CHECK_INTERVAL_MS
+
+    /**
      * Whether this check should read the beta channel.
      *
-     * A switch the listener threw is an answer and always wins. Before anyone has
-     * touched it there is only the default, and a phone running a beta build is
-     * better served by following its own line: every release this fork publishes
-     * is a pre-release, and GitHub's `latest` never points at one, so a beta
-     * install that read the stable channel could never be offered the next beta —
-     * it sat on b47v5 while b47v6 existed.
+     * A beta build follows its own line no matter what the switch says: every
+     * release this fork publishes is a pre-release, and GitHub's `latest` never
+     * points at one, so reading the stable channel on a beta install can never
+     * offer anything newer — a stored "off" from an earlier tap left b47v6
+     * with b47v7 out and no prompt at all. On a stable build the switch answers.
      */
-    internal fun followsBetas(storedChoicePresent: Boolean, requested: Boolean, installed: String): Boolean =
-        if (storedChoicePresent) requested else requested || isBetaBuild(installed)
+    internal fun followsBetas(requested: Boolean, installed: String): Boolean =
+        requested || isBetaBuild(installed)
 
     /**
      * The newest of [versions], with the ones nobody labelled ignored.

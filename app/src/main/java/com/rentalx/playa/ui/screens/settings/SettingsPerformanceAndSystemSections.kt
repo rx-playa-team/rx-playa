@@ -579,6 +579,14 @@ internal fun SystemAndAboutSection(
                 icon = SfIcons.LocalOffer,
                 title = channelTitle,
                 subtitle = stringResource(R.string.update_channel_version, version),
+                // Tapping the channel row asks GitHub right now: until this,
+                // the only checks were the throttled launch one and the switch,
+                // so a stamped check could not be forced by hand.
+                onClick = {
+                    updateScope.launch {
+                        runCatching { AppUpdateChecker.check(context, force = true) }
+                    }
+                },
             )
         }
         val betaUpdatesTitle = stringResource(R.string.beta_updates)

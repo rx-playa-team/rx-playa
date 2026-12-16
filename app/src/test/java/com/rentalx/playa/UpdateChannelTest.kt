@@ -130,14 +130,25 @@ class UpdateChannelTest {
     }
 
     @Test
-    fun `a beta build follows its own line until somebody chooses`() {
-        // Untouched switch on a beta build: follow betas, or every pre-release
-        // this fork publishes stays invisible to the phones running it.
-        assertEquals(true, AppUpdateChecker.followsBetas(false, false, "2.0.0-b47v6-beta"))
-        // A switch the listener threw is stored, and wins either way.
-        assertEquals(false, AppUpdateChecker.followsBetas(true, false, "2.0.0-b47v6-beta"))
-        assertEquals(true, AppUpdateChecker.followsBetas(true, true, "2.0.0"))
-        // A stable build on the untouched default stays on the stable channel.
-        assertEquals(false, AppUpdateChecker.followsBetas(false, false, "2.0.0"))
+    fun `a beta build follows its own line whatever the switch says`() {
+        // Every release this fork publishes is a pre-release, so a beta install
+        // reading the stable channel can never be offered anything newer — a
+        // stored "off" left b47v6 without the b47v7 prompt.
+        assertEquals(true, AppUpdateChecker.followsBetas(false, "2.0.0-b47v6-beta"))
+        assertEquals(true, AppUpdateChecker.followsBetas(false, "2.0.0-b47v7-beta"))
+        assertEquals(true, AppUpdateChecker.followsBetas(true, "2.0.0"))
+        // A stable build still follows its switch.
+        assertEquals(false, AppUpdateChecker.followsBetas(false, "2.0.0"))
+    }
+
+    @Test
+    fun `a stamp from the future does not throttle the check`() {
+        val now = 1_700_000_000_000L
+        // A clock that was ahead when the last check ran leaves a future stamp;
+        // trusting it silenced updates until the phone's date caught up.
+        assertEquals(true, AppUpdateChecker.checkDue(now, now + 86_400_000L, force = false))
+        assertEquals(false, AppUpdateChecker.checkDue(now, now - 60_000L, force = false))
+        assertEquals(true, AppUpdateChecker.checkDue(now, now - 16 * 60_000L, force = false))
+        assertEquals(true, AppUpdateChecker.checkDue(now, now, force = true))
     }
 }
