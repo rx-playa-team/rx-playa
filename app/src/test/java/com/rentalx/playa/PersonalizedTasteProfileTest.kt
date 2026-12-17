@@ -168,6 +168,17 @@ class PersonalizedTasteProfileTest {
         assertEquals(now, ranked.single().likedAtMs)
     }
 
+    @Test fun `device-owned ratings survive remote account keys`() {
+        val deviceLike = like(song("sc1"), source = HomeSource.SOUNDCLOUD).copy(account = null)
+        val profile = TasteProfiles.merge(
+            listOf(deviceLike),
+            mapOf(HomeSource.SOUNDCLOUD to "digest-of-another-token"),
+            nowMs = now,
+        )
+        assertEquals(1, profile.tracks.size)
+        assertEquals(setOf(HomeSource.SOUNDCLOUD), profile.tracks.single().sources)
+    }
+
     @Test fun `requireAffinity drops recommendations by artists outside the profile`() {
         val profile = merge(like(song("liked", artist = "Favourite")))
         val rows = listOf(

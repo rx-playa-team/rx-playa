@@ -37,6 +37,20 @@ internal object WaveSession {
         _modeFlow.value = Mode.Personal
     }
 
+    /**
+     * Songs the listener actually played in the last 72 h, from the latest
+     * taste profile. Radio and wave suggestions exclude these so a station
+     * never hands back the same listen it already knows about.
+     */
+    fun recentlyPlayedSongs(nowMs: Long = System.currentTimeMillis()): List<Song> {
+        val cutoff = nowMs - PLAYED_COOLDOWN_MS
+        return latestProfile.tracks
+            .filter { (it.lastPlayedAtMs ?: 0L) >= cutoff }
+            .map { it.song }
+    }
+
+    private const val PLAYED_COOLDOWN_MS = 72L * 60L * 60L * 1000L
+
     fun setTrack(seed: Song, stationName: String = trackWaveTitle(seed)) {
         val next = Mode.Track(seed, stationName)
         mode = next

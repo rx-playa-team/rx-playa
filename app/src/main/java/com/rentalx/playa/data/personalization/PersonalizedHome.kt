@@ -16,6 +16,7 @@ import com.rentalx.playa.data.model.LibraryPage
 import com.rentalx.playa.data.model.LikeStatus
 import com.rentalx.playa.data.model.ShelfItem
 import com.rentalx.playa.data.model.Song
+import com.rentalx.playa.data.model.normalizedArtistName
 import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.sources.SourceConfig
@@ -31,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -398,7 +400,6 @@ internal class PersonalizedHome(
                 kind = if (status == LikeStatus.LIKE) TasteSignalKind.LIKE else TasteSignalKind.DISLIKE,
                 song = song,
                 atMs = rating.changedAtMs,
-                account = owner,
             )
         }
         val buckets = ListeningStats.exportAll()
@@ -508,31 +509,33 @@ internal class PersonalizedHome(
             listOf(HomeSource.YANDEX, HomeSource.SPOTIFY, HomeSource.VK, HomeSource.ADDONS)
                 .filter { it in accounts && it !in unavailable }
         val artists = profile.artists.take(3).map { it.artist.name }
+        if (artists.isEmpty()) return
         recommendationJob = scope.launch {
             val gate = Semaphore(2)
             val rows = sources.map { source -> async {
                 gate.withPermit {
-                    val result = try {
-                        withTimeoutOrNull(20_000L) {
-                            providers.recommendations(source, artists.first(), yandexToken)
-                        }.orEmpty()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        emptyList()
+                    // Every top artist is asked on every source: asking only
+                    // the first one is what narrowed the feed to a single act,
+                    // and a source whose first artist has no answer (SoundCloud
+                    // often does not) looked like an empty page.
+                    val result = coroutineScope {
+                        artists.map { artist ->
+                            async {
+                                try {
+                                    withTimeoutOrNull(15_000L) {
+                                        providers.recommendations(source, artist, yandexToken)
+                                    }.orEmpty()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    emptyList()
+                                }
+                            }
+                        }.awaitAll().flatten()
                     }
                     source to result
                 }
-            } }.awaitAll().toMap().toMutableMap()
-            // Other favourite artists get actual YouTube catalogue candidates as well.
-            for (artist in artists.drop(1)) {
-                currentCoroutineContext().ensureActive()
-                val result = try {
-                    withTimeoutOrNull(20_000L) { providers.recommendations(HomeSource.YOUTUBE, artist, "") }.orEmpty()
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { emptyList() }
-                rows[HomeSource.YOUTUBE] = rows[HomeSource.YOUTUBE].orEmpty() + result
-            }
+            } }.awaitAll().toMap()
             if (!visible || key != recommendationKey || accounts != snapshots.accountSnapshot()) return@launch
             recommendations = rows
             rebuild()
@@ -555,8 +558,21 @@ internal class PersonalizedHome(
         val ranked = TasteProfiles.rankCandidates(profile, candidates, requireAffinity = true)
             .filterNot { isUnwantedWaveUpload(it.song) }
             .filterNot { it.liked || isLiked(it.song) }
+        fun varied(items: List<TasteTrack>, max: Int, perArtist: Int = 4): List<TasteTrack> {
+            val per = HashMap<String, Int>()
+            val out = ArrayList<TasteTrack>(max)
+            for (item in items) {
+                if (out.size >= max) break
+                val artist = normalizedArtistName(item.song.artist)
+                val used = per[artist] ?: 0
+                if (used >= perArtist) continue
+                per[artist] = used + 1
+                out += item
+            }
+            return out
+        }
         if (!profile.isEmpty) {
-            val forYou = ranked.take(24)
+            val forYou = varied(ranked, 24)
             if (forYou.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_for_you), forYou.map(::card))
             val recentLikes = profile.recentLikes.filterNot { isUnwantedWaveUpload(it.song) }.take(24)
             if (recentLikes.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_recent_likes),
@@ -568,7 +584,7 @@ internal class PersonalizedHome(
             }
         }
         HomeSource.entries.forEach { source ->
-            val songs = ranked.filter { source in it.sources }.take(16)
+            val songs = varied(ranked.filter { source in it.sources }, 16, perArtist = 5)
             if (songs.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_source_format, label(source)),
                 songs.map(::card))
         }

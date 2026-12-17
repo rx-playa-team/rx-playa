@@ -506,6 +506,21 @@ private fun shelfItemSong(item: ShelfItem): Song? =
         )
     }
 
+/** Drops already-heard/liked rows from a provider mix, keeping the mix when nothing fresh remains. */
+private fun freshMix(station: List<Song>): List<Song> {
+    if (station.size < 2) return station
+    val recent = WaveMemory.recentlyServed()
+    val played = WaveSession.recentlyPlayedSongs()
+    val liked = TrackRatingStore.likedSongs()
+    val fresh = station.filterNot { song ->
+        song.videoId in recent.videoIds ||
+            PersonalWavePlanner.recordingKey(song) in recent.recordings ||
+            played.any { QueueBuilder.isSameRecording(it, song) } ||
+            liked.any { QueueBuilder.isSameRecording(it, song) }
+    }
+    return fresh.ifEmpty { station }
+}
+
 /**
  * How large a queue may be before reading it row by row over the binder stops
  * being worth it. See `timelineOf`.
@@ -2354,7 +2369,7 @@ private fun PlayaApp(
                 }
                 activeRadioSeed = null
                 activeController.beginRadioQueue()
-                activeController.playSongs(station, 0)
+                activeController.playSongs(freshMix(station), 0)
                 activeController.commitRadioQueue()
             }
         }
@@ -2402,7 +2417,7 @@ private fun PlayaApp(
                 }
                 activeRadioSeed = null
                 activeController.beginRadioQueue()
-                activeController.playSongs(station, 0)
+                activeController.playSongs(freshMix(station), 0)
                 activeController.commitRadioQueue()
             }
         }

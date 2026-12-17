@@ -367,16 +367,26 @@ suspend fun loadAutoplayTracks(
     // Google blocks answers 403 and nothing else — or the track has no YouTube
     // twin at all, the other catalogues are asked instead of the queue simply
     // ending.
+    val liked = TrackRatingStore.likedSongs()
+    val disliked = TrackRatingStore.dislikedSongs()
+    val recentServed = WaveMemory.recentlyServed()
+    val playedRecently = WaveSession.recentlyPlayedSongs()
     val related = fromYouTube.ifEmpty { SourceRadio.related(seedSong, limit) }
         .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { isStrangerEdit(it, seedSong) }
+        .filterNot { song ->
+            song.videoId in recentServed.videoIds ||
+                PersonalWavePlanner.recordingKey(song) in recentServed.recordings ||
+                liked.any { QueueBuilder.isSameRecording(it, song) } ||
+                playedRecently.any { QueueBuilder.isSameRecording(it, song) }
+        }
         .let { QueueBuilder.rankRelated(seedSong, it) }
     val extra = QueueBuilder.extend(
         existing = existing,
         candidates = related,
         limit = limit,
         preferVideos = videos,
-        excluded = TrackRatingStore.dislikedSongs(),
+        excluded = disliked,
         seedSong = seedSong,
     )
     if (extra.isEmpty()) return Result.success(emptyList())
@@ -410,6 +420,7 @@ private suspend fun loadWaveAutoplayBatch(
     val disliked = TrackRatingStore.dislikedSongs()
     val liked = TrackRatingStore.likedSongs()
     val recentServed = WaveMemory.recentlyServed()
+    val playedRecently = WaveSession.recentlyPlayedSongs()
     val tasteProfile = WaveSession.effectiveProfile(likedFallback = liked, disliked = disliked)
     val picked = ArrayList<Song>(limit)
     fun accept(songs: List<Song>) {
@@ -418,6 +429,7 @@ private suspend fun loadWaveAutoplayBatch(
             if (isUnwantedWaveUpload(song)) continue
             if (TrackRatingStore.isDisliked(song, disliked)) continue
             if (liked.any { QueueBuilder.isSameRecording(it, song) }) continue
+            if (playedRecently.any { QueueBuilder.isSameRecording(it, song) }) continue
             if (song.videoId in recentServed.videoIds ||
                 PersonalWavePlanner.recordingKey(song) in recentServed.recordings
             ) continue
@@ -599,8 +611,10 @@ private suspend fun fetchTrackWavePool(
         .filterNot { isStrangerEdit(it, seed) }
         .let(RecordingIdentity::distinctSongs)
     val liked = TrackRatingStore.likedSongs()
+    val playedRecently = WaveSession.recentlyPlayedSongs()
     finalRows.filterNot { row ->
-        liked.any { QueueBuilder.isSameRecording(it, row) }
+        liked.any { QueueBuilder.isSameRecording(it, row) } ||
+            playedRecently.any { QueueBuilder.isSameRecording(it, row) }
     }
 }
 

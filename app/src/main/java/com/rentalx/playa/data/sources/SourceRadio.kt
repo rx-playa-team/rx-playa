@@ -11,6 +11,7 @@ import com.rentalx.playa.data.yandex.YandexMusicApi
 import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.QueueBuilder
 import com.rentalx.playa.playback.RecordingIdentity
+import com.rentalx.playa.playback.WaveSession
 import com.rentalx.playa.playback.isUnwantedWaveUpload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -131,6 +132,7 @@ object SourceRadio {
         val disliked = TrackRatingStore.dislikedSongs()
         val liked = TrackRatingStore.likedSongs()
         val recentServed = WaveMemory.recentlyServed()
+        val playedRecently = WaveSession.recentlyPlayedSongs()
         val playable = rows
             .filterNot { isUnwantedWaveUpload(it) }
             .filterNot { TrackRatingStore.isDisliked(it, disliked) }
@@ -138,6 +140,7 @@ object SourceRadio {
             // a liked song is not a suggestion, and the rotor's own favourites
             // used to be led first plus a few more injected on every refill.
             .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
+            .filterNot { song -> playedRecently.any { QueueBuilder.isSameRecording(it, song) } }
         val nonRecent = playable.filterNot { song ->
             song.videoId in recentServed.videoIds ||
                 PersonalWavePlanner.recordingKey(song) in recentServed.recordings
