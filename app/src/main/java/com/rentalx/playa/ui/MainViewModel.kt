@@ -62,6 +62,7 @@ import com.rentalx.playa.data.model.LyricsHit
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.ui.navigation.AppNavigator
 import com.rentalx.playa.data.innertube.Innertube
+import com.rentalx.playa.data.innertube.InnertubeParser
 import com.rentalx.playa.data.innertube.PlaybackTracker
 import com.rentalx.playa.data.innertube.StreamResolver
 import com.rentalx.playa.auth.CapturedSession
@@ -135,6 +136,7 @@ import com.rentalx.playa.playback.DirectSourceGate
 import com.rentalx.playa.playback.contextEntryKey
 import com.rentalx.playa.playback.StreamChoice
 import com.rentalx.playa.playback.TrackText
+import com.rentalx.playa.playback.isUnwantedWaveUpload
 import com.rentalx.playa.ui.screens.CACHE_FOLDER_BROWSE_ID
 import com.rentalx.playa.data.LocalGroup
 import com.rentalx.playa.data.LocalGroups
@@ -169,13 +171,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val dislikedIds = personalized.profile.dislikes.mapTo(HashSet()) { it.videoId }
         val native = (base as? UiState.Success)?.data.orEmpty().map { shelf ->
             shelf.copy(items = shelf.items.filter { item ->
-                item.videoId !in dislikedIds
+                item.videoId !in dislikedIds && !item.isUnwantedRecommendation()
             }.map { item -> if (item.sources.isEmpty()) item.copy(sources = setOf(HomeSource.YOUTUBE)) else item })
         }.filter { it.items.isNotEmpty() }
-        val titles = personalized.shelves.mapTo(HashSet()) { it.title.lowercase(Locale.ROOT) }
+        val cleanPersonalized = personalized.shelves.map { shelf ->
+            shelf.copy(items = shelf.items.filterNot { it.isUnwantedRecommendation() })
+        }.filter { it.items.isNotEmpty() }
+        val titles = cleanPersonalized.mapTo(HashSet()) { it.title.lowercase(Locale.ROOT) }
         val supplementary = native.filterNot { it.title.lowercase(Locale.ROOT) in titles }
-            .withoutRepeatsOf(personalized.shelves)
-        if (personalized.shelves.isNotEmpty()) UiState.Success(personalized.shelves + supplementary)
+            .withoutRepeatsOf(cleanPersonalized)
+        if (cleanPersonalized.isNotEmpty()) UiState.Success(cleanPersonalized + supplementary)
         else if (base is UiState.Success) UiState.Success(native) else base
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
 
@@ -2404,13 +2409,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * answering a question nobody asked.
      */
     private suspend fun retuneRecommendations(shelves: List<HomeShelf>): List<HomeShelf> {
+        val clean = shelves.asSequence()
+            .map { shelf ->
+                shelf.copy(items = shelf.items.filterNot { it.isUnwantedRecommendation() })
+            }
+            .filter { it.items.isNotEmpty() }
+            .toList()
         val taste = _personalizedHome.value.profile.tracks
-            .filter { it.song.videoId.isNotBlank() }
+            .filter { it.song.videoId.isNotBlank() && !isUnwantedWaveUpload(it.song) }
             .sortedByDescending { it.score }
             .take(TASTE_ARTIST_POOL)
-        if (taste.size < MIN_TASTE_TRACKS) return shelves
+        if (taste.size < MIN_TASTE_TRACKS) return clean
         val disliked = TrackRatingStore.dislikedSongs()
-        return shelves.mapNotNull { shelf ->
+        return clean.mapNotNull { shelf ->
             if (!shelf.looksLikeRecommendations()) return@mapNotNull shelf
             val ranked = shelf.items.asSequence()
                 .filter { it.videoId != null }
@@ -2466,6 +2477,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.orEmpty()
         val seen = alreadyRanked.mapNotNull { it.videoId }.toSet() + seed.videoId
         return related.asSequence()
+            .filterNot { isUnwantedWaveUpload(it) }
             .filterNot { TrackRatingStore.isDisliked(it, disliked) }
             .filterNot { it.videoId in seen }
             .distinctBy { it.videoId }
@@ -2495,6 +2507,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         artist = subtitle,
         thumbnailUrl = thumbnailUrl,
     )
+
+    /** Whether a Home card is an AI/edition upload that must not be recommended. */
+    private fun ShelfItem.isUnwantedRecommendation(): Boolean {
+        if (videoId == null) return false
+        val track = song ?: Song(
+            videoId = videoId.orEmpty(),
+            title = title,
+            artist = InnertubeParser.artistFromSubtitle(subtitle),
+            thumbnailUrl = thumbnailUrl,
+        )
+        return isUnwantedWaveUpload(track)
+    }
 
     /** Refreshes the core feed without blanking the current Play page first. */
     private suspend fun refreshHome(identity: String?) = coroutineScope {

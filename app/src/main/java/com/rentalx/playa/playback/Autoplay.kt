@@ -96,7 +96,7 @@ private suspend fun youTubeRadio(videoId: String, preferVideo: Boolean): List<So
             TrackLog.d("Playa", "wave radio: YouTube refused this network, using the sources")
         }
         emptyList()
-    }
+    }.filterNot { isUnwantedWaveUpload(it) }
 }
 
 /** How many tracks the RX Wave station is built from before the queue trims it. */
@@ -138,7 +138,8 @@ private fun isStrangerEdit(candidate: Song, seed: Song): Boolean {
  */
 internal fun isUnwantedWaveUpload(candidate: Song): Boolean =
     PersonalWavePlanner.isBannedEditionText(candidate.title) ||
-        PersonalWavePlanner.isBannedEditionText(candidate.artist)
+        PersonalWavePlanner.isBannedEditionText(candidate.artist) ||
+        candidate.albumName?.let(PersonalWavePlanner::isAiGeneratedText) == true
 
 /**
  * Whether AutoPlay is on for the music this device is playing.
@@ -322,6 +323,7 @@ suspend fun loadAutoplayTracks(
     // twin at all, the other catalogues are asked instead of the queue simply
     // ending.
     val related = fromYouTube.ifEmpty { SourceRadio.related(seedSong, limit) }
+        .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { isStrangerEdit(it, seedSong) }
         .let { QueueBuilder.rankRelated(seedSong, it) }
     val extra = QueueBuilder.extend(

@@ -187,6 +187,7 @@ object SoundCloudAccountApi {
                 ?.replace("-large.", "-t500x500."),
             sourceUrl = source,
             sourceUrn = text("urn") ?: text("id")?.let { "soundcloud:tracks:$it" },
+            aiTagged = soundCloudLooksAiGenerated(this),
         )
     }
 

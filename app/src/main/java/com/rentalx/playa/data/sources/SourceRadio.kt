@@ -10,6 +10,7 @@ import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.yandex.YandexMusicApi
 import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.QueueBuilder
+import com.rentalx.playa.playback.isUnwantedWaveUpload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -132,7 +133,9 @@ object SourceRadio {
         val disliked = TrackRatingStore.dislikedSongs()
         val liked = TrackRatingStore.likedSongs()
         val recentServed = WaveMemory.recentlyServed()
-        val playable = rows.filterNot { TrackRatingStore.isDisliked(it, disliked) }
+        val playable = rows
+            .filterNot { isUnwantedWaveUpload(it) }
+            .filterNot { TrackRatingStore.isDisliked(it, disliked) }
         val nonRecent = playable.filterNot { song ->
             song.videoId in recentServed.videoIds ||
                 PersonalWavePlanner.recordingKey(song) in recentServed.recordings
@@ -147,6 +150,7 @@ object SourceRadio {
         }
         val extras = liked.asSequence()
             .filter { it.videoId.isNotBlank() }
+            .filterNot { isUnwantedWaveUpload(it) }
             .filterNot { like ->
                 like.videoId in recentServed.videoIds ||
                     PersonalWavePlanner.recordingKey(like) in recentServed.recordings
@@ -208,7 +212,8 @@ object SourceRadio {
                 }
                 .awaitAll()
                 .flatten()
-        }.filterNot { it.videoId == seed.videoId }
+        }.filterNot { isUnwantedWaveUpload(it) }
+            .filterNot { it.videoId == seed.videoId }
             .filterNot { candidate ->
                 // The same recording from another catalogue is not a new track.
                 artist.isNotBlank() &&

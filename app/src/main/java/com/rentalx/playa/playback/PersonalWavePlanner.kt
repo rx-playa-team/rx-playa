@@ -136,27 +136,51 @@ internal object PersonalWavePlanner {
 
     /** The exact class of upload that is never a recommendation. */
     private val BANNED_EDITION = Regex(
-        """\b(karaoke|cover|tribute|nightcore|8d|sped ?up|speed ?up|slowed|reverb|""" +
+        """(?<![\p{L}\p{N}])(?:karaoke|cover|tribute|nightcore|8d|sped ?up|speed ?up|slowed|reverb|""" +
             """instrumental|ringtone|mashup|reaction|lyrics? ?video|phonk|brazil|brasil|""" +
             """br ?funk|funk ?brasileiro|tiktok|meme|remix|bootleg|flip|""" +
-            """mixtape|1 ?hour|hour-?long|loop|suno|udio|нейросет\p{L}*|нейро-|""" +
-            """ai ?cover|ai[ -]generated|ai ?song)\b""",
+            """mixtape|1 ?hour|hour-?long|loop)(?![\p{L}\p{N}])""",
         RegexOption.IGNORE_CASE,
     )
 
     /**
-     * AI-upload spellings the word-bounded list above cannot reach.
+     * Artificial-intelligence uploads: generative services, AI covers/voices
+     * and the neural tracks that flood the catalogues.
      *
-     * A neural generation that bothers to label itself writes "(AI)", "[AI]",
-     * "AI Music", "AI voice", "neural…", "GPT" or a bare "ИИ" — the bracket
-     * forms have no word boundary before them, and the rest were simply never
-     * listed. None of these collides with ordinary titles.
+     * The list is spelled out rather than guessed from a model: each group is
+     * a spelling the sources really use, in both alphabets. Standalone "AI" is
+     * deliberately absent — "Ai" is a common name and song title — so only
+     * compounds ("AI cover", "AI song", "A.I.", "(AI)", "Suno AI") match.
      */
     private val AI_EDIT = Regex(
-        """\(ai\)|\[ai\]|\b(?:ai ?(?:music|voice|vocals|version|remix|edit|mashup)|neural\w*|gpt)\b|""" +
-            """(?<![\p{L}])ии(?![\p{L}])""",
+        // Bracket tags and the dotted abbreviation.
+        """\(ai\)|\[ai\]|(?<![\p{L}\p{N}])a\.i\.(?![\p{L}\p{N}])""" +
+            // AI cover / AI song / AI voice / AI remix / AI generated / AI version,
+            // including mixed Latin-Cyrillic spellings like “AI-кавер”.
+            """|(?<![\p{L}\p{N}])ai[ -]?(?:cover|song|music|voice|vocal|vocals|generated|generation|version|remix|edit|mashup|track|artist|singer|slop|banger|hit|assisted|enhanced|remaster(?:ed)?|кавер|трек|песн|музык|вокал|генерац|верси|ремикс|эдит|мэшап|хит)(?:s|ы)?(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])(?:generated|made|created|produced|written|sung|performed)[ -](?:by|with|using)[ -]ai(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])by[ -]ai(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])аи[ -]?(?:кавер|трек|музык|вокал|песн|генерац)\p{L}*""" +
+            // Generative services and model names.
+            """|(?<![\p{L}\p{N}])(?:suno|udio|riffusion|musicgen|stable[ -]?audio|aiva|boomy|soundraw|mubert|chatgpt|gpt)(?![\p{L}\p{N}])""" +
+            // Neural / neuro in both alphabets. "Neural" and "neuro" alone only
+            // match as words, so "neuralgia" and "neurology" are left alone.
+            """|(?<![\p{L}\p{N}])neural(?:[ -]?(?:music|cover|song|voice|vocal|vocals|track|remix|edit|version|generated|net|network|ai)s?)?(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])neuro(?:[ -]?(?:music|cover|song|voice|vocal|vocals|track|remix|edit|version|generated|slop|artist|banger)s?)?(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])нейросет\p{L}*""" +
+            """|(?<![\p{L}\p{N}])нейро(?:трек|треки|музык|кавер|вокал|песн|песен|голос|генерац|арт|дрисн|исполн|пени|бит|хит|поп)\p{L}*""" +
+            """|(?<![\p{L}\p{N}])нейро(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])нейронк\p{L}*""" +
+            // ИИ (Cyrillic) and the phrases around it.
+            """|(?<![\p{L}\p{N}])ии(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])иишн\p{L}*""" +
+            """|искусственн\p{L}*\s+интеллект\p{L}*""" +
+            """|сгенерир\p{L}*""",
         RegexOption.IGNORE_CASE,
     )
+
+    /** Whether [text] — a title, artist or album — carries AI-upload markers. */
+    internal fun isAiGeneratedText(text: String): Boolean = AI_EDIT.containsMatchIn(text.lowercase())
 
     /** Whether [text] — a title or an artist name — marks an edit, re-upload or neural upload. */
     internal fun isBannedEditionText(text: String): Boolean {
@@ -347,11 +371,16 @@ internal object PersonalWavePlanner {
         if (runtime in 1 until MIN_TRACK_MS) return "короче минуты" to true
         if (runtime > MAX_TRACK_MS) return "длиннее 15 минут" to true
         if (isBannedEditionText(song.title)) return "перезалив/эдит (${editionWord(song.title)})" to true
+        if (song.albumName?.let { isAiGeneratedText(it) } == true) {
+            return "AI-альбом (${editionWord(song.albumName.orEmpty())})" to true
+        }
         // The uploader's own name gives them away even when the title is clean:
         // "Sewerslvt slowed", "Nightcore Channel", "MC Phonkzilla". A liked
         // artist whose *name* carries such a word is left alone — that is their
         // name, not an edit of somebody else's song.
-        if (artist !in input.likedArtists && isBannedEditionText(song.artist)) {
+        if (isBannedEditionText(song.artist) &&
+            (artist !in input.likedArtists || isAiGeneratedText(song.artist))
+        ) {
             return "канал-перезалив (${editionWord(song.artist)})" to true
         }
         if (CHART_FILLER.containsMatchIn(song.title)) return "чарт/сборник в названии" to true
@@ -409,5 +438,7 @@ internal object PersonalWavePlanner {
     }.joinToString(", ")
 
     private fun editionWord(title: String): String =
-        BANNED_EDITION.find(title)?.value?.lowercase() ?: "-"
+        BANNED_EDITION.find(title)?.value?.lowercase()
+            ?: AI_EDIT.find(title)?.value?.lowercase()
+            ?: "-"
 }

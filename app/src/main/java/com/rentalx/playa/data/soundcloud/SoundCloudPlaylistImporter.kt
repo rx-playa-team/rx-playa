@@ -4,12 +4,14 @@ import com.rentalx.playa.data.importing.ExternalPlaylistTrack
 import com.rentalx.playa.data.Http
 import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.data.model.PlaybackSourceType
+import com.rentalx.playa.playback.PersonalWavePlanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,6 +31,8 @@ data class SoundCloudImportTrack(
     val sourceUrl: String? = null,
     /** Official stable id, used for account likes when available. */
     val sourceUrn: String? = null,
+    /** The upload's own tags/genre/description mark it as AI-generated. */
+    val aiTagged: Boolean = false,
 ) : ExternalPlaylistTrack
 
 data class SoundCloudImportPlaylist(
@@ -63,6 +67,33 @@ internal fun soundCloudArtistOf(track: JsonObject, permalink: String?): String? 
     text(track["user"] as? JsonObject, "username")?.let { return it }
     val path = permalink?.let { URI(it).path.orEmpty() } ?: return null
     return path.split('/').firstOrNull(String::isNotBlank)?.replace('-', ' ')?.takeIf(String::isNotBlank)
+}
+
+/**
+ * Whether the upload labels itself as AI-generated in its own metadata — tags,
+ * genre or description. Title and artist are already checked by the wave
+ * filter; SoundCloud uploads also carry tags ("suno", "ai generated", "нейросеть")
+ * that often say it when the title does not.
+ */
+internal fun soundCloudLooksAiGenerated(track: JsonObject): Boolean {
+    fun text(name: String): String = when (val value = track[name]) {
+        is JsonPrimitive -> value.contentOrNull.orEmpty()
+        is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.joinToString(" ")
+        else -> ""
+    }.lowercase()
+
+    val tags = text("tag_list")
+    if (tags.isNotBlank()) {
+        val tagged = tags.split(Regex("""[,;|\s]+""")).any { raw ->
+            val tag = raw.trim().trimStart('#')
+            tag.isNotEmpty() && (tag == "ai" || PersonalWavePlanner.isAiGeneratedText(tag))
+        }
+        if (tagged) return true
+    }
+    val genre = text("genre")
+    if (genre.isNotBlank() && (genre == "ai" || PersonalWavePlanner.isAiGeneratedText(genre))) return true
+    val description = text("description")
+    return description.isNotBlank() && PersonalWavePlanner.isAiGeneratedText(description)
 }
 
 /** Public SoundCloud sets through its mobile API; no account token or Go+ bypass. */
@@ -269,6 +300,7 @@ object SoundCloudPlaylistImporter {
             coverUrl = artwork?.replace("-large.", "-t500x500."),
             sourceUrl = sourceUrl,
             sourceUrn = string("urn") ?: string("id")?.let { "soundcloud:tracks:$it" },
+            aiTagged = soundCloudLooksAiGenerated(this),
         )
     }
 

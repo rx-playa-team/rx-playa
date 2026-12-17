@@ -2334,6 +2334,7 @@ private fun PlayaApp(
                 }
                 val disliked = TrackRatingStore.dislikedSongs()
                 val station = songs.distinctBy { it.videoId }
+                    .filterNot { isUnwantedWaveUpload(it) }
                     .filterNot { TrackRatingStore.isDisliked(it, disliked) }
                     .map { song ->
                     song.copy(
@@ -2381,6 +2382,7 @@ private fun PlayaApp(
                 val sourceId = pick.watch?.playlistId ?: pick.mood?.name
                 val disliked = TrackRatingStore.dislikedSongs()
                 val station = songs
+                    .filterNot { isUnwantedWaveUpload(it) }
                     .filterNot { TrackRatingStore.isDisliked(it, disliked) }
                     .map {
                     it.copy(

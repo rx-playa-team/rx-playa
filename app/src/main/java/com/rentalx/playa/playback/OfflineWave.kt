@@ -43,6 +43,7 @@ object OfflineWave {
         // A download always has localUri; a record without one is a file the
         // user deleted under the index, and playing it offline is impossible.
         val owned = downloaded
+            .filterNot { isUnwantedWaveUpload(it) }
             .filter { it.videoId.isNotBlank() && it.localUri != null }
             .distinctBy { PersonalWavePlanner.recordingKey(it) }
         if (owned.isEmpty()) return emptyList()

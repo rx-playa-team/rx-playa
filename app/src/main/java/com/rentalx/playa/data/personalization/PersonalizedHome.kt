@@ -23,6 +23,7 @@ import com.rentalx.playa.data.sources.SourceKind
 import com.rentalx.playa.data.sources.SourceRegistry
 import com.rentalx.playa.data.sources.TrackMatcher
 import com.rentalx.playa.data.spotify.LocalPlaylistStore
+import com.rentalx.playa.playback.isUnwantedWaveUpload
 import com.rentalx.playa.data.stats.ListeningStats
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -547,12 +548,15 @@ internal class PersonalizedHome(
     ): List<HomeShelf> {
         val sections = mutableListOf<HomeShelf>()
         val candidates = recommendationRows.values.flatten()
+            .filterNot { isUnwantedWaveUpload(it.song) }
         val ranked = TasteProfiles.rankCandidates(profile, candidates + profile.tracks.take(PROFILE_CANDIDATE_LIMIT))
+            .filterNot { isUnwantedWaveUpload(it.song) }
         if (!profile.isEmpty) {
             val forYou = ranked.take(24)
             if (forYou.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_for_you), forYou.map(::card))
-            if (profile.recentLikes.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_recent_likes),
-                profile.recentLikes.take(24).map(::card))
+            val recentLikes = profile.recentLikes.filterNot { isUnwantedWaveUpload(it.song) }.take(24)
+            if (recentLikes.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_recent_likes),
+                recentLikes.map(::card))
             profile.artists.take(3).forEach { artist ->
                 val songs = ranked.filter { TrackMatcher.sharesArtist(artist.artist.name, it.song.artist) }.take(16)
                 if (songs.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_artist_format,

@@ -33,6 +33,19 @@ class OfflineWaveTest {
     }
 
     @Test
+    fun `neural uploads are left out of the offline station`() {
+        val plan = OfflineWave.plan(
+            downloaded = listOf(
+                song("ok", "Real Artist"),
+                song("ai", "Suno AI").copy(title = "Song (AI cover)"),
+            ),
+            likedIds = emptySet(),
+            random = Random(5),
+        )
+        assertEquals(listOf("ok"), plan.map { it.videoId })
+    }
+
+    @Test
     fun `the live queue is left out of the next station`() {
         val plan = OfflineWave.plan(
             downloaded = listOf(song("a", "A"), song("b", "B"), song("c", "C")),

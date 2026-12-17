@@ -26,6 +26,7 @@ import com.rentalx.playa.data.spotify.toSourceSong
 import com.rentalx.playa.data.yandex.YandexMusicApi
 import com.rentalx.playa.data.yandex.YandexMusicApiException
 import com.rentalx.playa.data.yandex.YandexMusicPlaylistTrack
+import com.rentalx.playa.playback.isUnwantedWaveUpload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -161,6 +162,7 @@ internal class PersonalizationProviders {
             HomeSource.YANDEX -> YandexMusicApi().searchTracks(yandexToken, artist, 16).map { it.song() }
             HomeSource.SPOTIFY -> SpotifyLibrary.searchTracks(artist, 16).map(SpotifyTrack::toSourceSong)
             HomeSource.SOUNDCLOUD -> SoundCloudPlaylistImporter.search(artist, 16)
+                .filterNot { it.aiTagged }
                 .mapIndexed { index, track -> track.toSearchSong(index) }
             HomeSource.VK -> VkMusicApi.search(artist, 16)
             HomeSource.ADDONS -> {
@@ -184,7 +186,10 @@ internal class PersonalizationProviders {
             HomeSource.LOCAL -> emptyList()
         }
         val matching = source == HomeSource.YANDEX
-        return songs.filter { TrackMatcher.sharesArtist(artist, it.artist) }.map {
+        return songs
+            .filterNot { isUnwantedWaveUpload(it) }
+            .filter { TrackMatcher.sharesArtist(artist, it.artist) }
+            .map {
             TasteTrack(it, setOf(source), 0.0, false, null, Int.MAX_VALUE, 0, null, matching)
         }
     }
