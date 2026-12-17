@@ -140,7 +140,7 @@ object SourceRadio {
             song.videoId in recentServed.videoIds ||
                 PersonalWavePlanner.recordingKey(song) in recentServed.recordings
         }
-        val pool = if (nonRecent.size >= 2) nonRecent else playable
+        val pool = nonRecent
         // A thumb-down is a verdict on the recording, not on the artist: the
         // same track from another provider is still refused. A like is a
         // stronger vote than the rotor's guess, so its own rows lead the station
@@ -177,9 +177,16 @@ object SourceRadio {
     suspend fun related(seed: Song, limit: Int): List<Song> {
         val artist = normalizedArtistName(seed.artist)
         val query = artist.ifBlank { seed.title }.ifBlank { return emptyList() }
-        val cacheKey = "$query|$limit"
+        // Ask every source for a deeper slice than the batch needs: the top rows
+        // are the ones already played, and a search that only returns those can
+        // never offer anything fresh. Cached rows stay wide; the recent window
+        // is applied when answering so each refill sees the next fresh rows.
+        val fetchLimit = (limit * 3).coerceAtLeast(36)
+        val cacheKey = "$query|$fetchLimit"
         val now = System.currentTimeMillis()
-        cache[cacheKey]?.let { (at, rows) -> if (now - at < RESULT_CACHE_MS) return rows }
+        cache[cacheKey]?.let { (at, rows) ->
+            if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
+        }
         val seedKey = seed.durationMillis()
             .let { if (it <= 0) "" else (it / 1000 / 2).toString() }
 
@@ -197,7 +204,7 @@ object SourceRadio {
                     async {
                         val startedAt = System.nanoTime()
                         val rows = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
-                            runCatching { source.search(query, limit) }
+                            runCatching { source.search(query, fetchLimit) }
                                 .onFailure {
                                     if (it is CancellationException) throw it
                                     TrackLog.d("Playa", "wave radio: ${source.displayName} failed: ${it.message}")
@@ -226,7 +233,19 @@ object SourceRadio {
         TrackLog.d("Playa", "wave radio: \"$query\" → ${rows.size} tracks from non-YouTube sources")
         if (cache.size > 32) cache.clear()
         cache[cacheKey] = now to rows
-        return rows
+        return freshRelated(rows, limit)
+    }
+
+    /** Cached artist rows have a fixed order; keep only those outside the recent window. */
+    private fun freshRelated(rows: List<Song>, limit: Int): List<Song> {
+        val recent = WaveMemory.recentlyServed()
+        return rows.asSequence()
+            .filterNot {
+                it.videoId in recent.videoIds ||
+                    PersonalWavePlanner.recordingKey(it) in recent.recordings
+            }
+            .take(limit * 3)
+            .toList()
     }
 
     /**

@@ -239,6 +239,39 @@ class PersonalWavePlannerTest {
      * played. Rule 11 has to put the tracks of the previous station behind every
      * fresh one, and still leave a full station behind it.
      */
+    /**
+     * Fresh-only stations must never top themselves up from the recent window —
+     * that repeat pass is what kept RX Wave serving the same tracks once a small
+     * radio pool ran dry.
+     */
+    @Test
+    fun `allowRepeats false never refills from the recent window`() {
+        val pool = (1..6).map { song("f$it", "Track $it", "Artist $it", 180) }
+        val recent = pool.take(4).mapTo(HashSet()) { it.videoId }
+        fun run(allowRepeats: Boolean) = runBlocking {
+            PersonalWavePlanner.plan(
+                input = PersonalWavePlanner.Input(
+                    seeds = listOf(PersonalWavePlanner.Seed(pool.first(), liked = true)),
+                    likedRecordings = emptySet(),
+                    likedArtists = pool.associate { normalizedArtistName(it.artist) to 1.0 },
+                    historyArtists = emptySet(),
+                    dislikedArtists = emptySet(),
+                    dislikedRecordings = emptySet(),
+                    limit = 6,
+                    recentVideoIds = recent,
+                    random = kotlin.random.Random(1),
+                    allowRepeats = allowRepeats,
+                ),
+                radio = { pool },
+            )
+        }
+
+        val freshOnly = run(false).picks.map { it.song.videoId }.toSet()
+        assertEquals(setOf("f5", "f6"), freshOnly)
+        val withRepeats = run(true).picks
+        assertEquals(6, withRepeats.size)
+    }
+
     @Test
     fun `a second press is not the first station again`() {
         val first = plan()

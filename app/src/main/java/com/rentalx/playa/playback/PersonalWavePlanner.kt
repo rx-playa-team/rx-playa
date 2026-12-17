@@ -97,6 +97,13 @@ internal object PersonalWavePlanner {
         val recentRecordings: Set<RecordingKey> = emptySet(),
         /** Rule 12. Fixed in tests, unpredictable in the app. */
         val random: Random = Random.Default,
+        /**
+         * Whether the last pass may refill [limit] with recordings served in
+         * the recent window. Stations that must stay fresh turn this off, so
+         * a dry pool comes back short and the caller expands its seeds instead
+         * of replaying the same tracks.
+         */
+        val allowRepeats: Boolean = true,
     )
 
     /**
@@ -339,10 +346,12 @@ internal object PersonalWavePlanner {
             if (!pick.fresh) break
             fits(pick, 0)?.let { add(pick, it) }
         }
-        for (pick in ordered) {
-            if (picks.size >= input.limit) break
-            if (pick.fresh) continue
-            fits(pick, 0)?.let { add(pick, it) }
+        if (input.allowRepeats) {
+            for (pick in ordered) {
+                if (picks.size >= input.limit) break
+                if (pick.fresh) continue
+                fits(pick, 0)?.let { add(pick, it) }
+            }
         }
 
         return Result(picks, rejects, asked, artistHits)

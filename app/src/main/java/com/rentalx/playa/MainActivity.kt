@@ -515,10 +515,9 @@ private const val MAX_TIMELINE_REBUILD = 200
  * One press of the RX Wave pill.
  *
  * The queue is out of the new station: a wave pressed while the last one is
- * still playing must not hand back its own tracks. If nothing fresh is left —
- * everything this device knows has been served already — the station is rebuilt
- * without that exclusion, because a station of repeats still beats the
- * single-seed radio the caller falls back to.
+ * still playing must not hand back its own tracks. When nothing fresh is left
+ * the station comes back empty — the caller builds a track-seeded wave from
+ * another seed instead of replaying the same tracks.
  *
  * Top-level rather than inline in `PlayaApp`, which is one composable close
  * to the JVM's method-size ceiling.
@@ -526,15 +525,10 @@ private const val MAX_TIMELINE_REBUILD = 200
 private suspend fun freshPersonalWave(
     profile: com.rentalx.playa.data.personalization.TasteProfile,
     queue: List<Song>,
-): List<Song> {
-    val fresh = runCatching { loadPersonalWave(profile, exclude = queue) }
+): List<Song> =
+    runCatching { loadPersonalWave(profile, exclude = queue) }
         .onFailure { if (it is CancellationException) throw it }
         .getOrNull()?.getOrNull().orEmpty()
-    if (fresh.isNotEmpty()) return fresh
-    return runCatching { loadPersonalWave(profile, ignoreRecent = true) }
-        .onFailure { if (it is CancellationException) throw it }
-        .getOrNull()?.getOrNull().orEmpty()
-}
 
 /**
  * Pauses [appBackdrop] while a page is actively scrolling, without storing
@@ -2459,7 +2453,7 @@ private fun PlayaApp(
                     it.videoId in recentServed.videoIds ||
                         PersonalWavePlanner.recordingKey(it) in recentServed.recordings
                 }
-                val station = strictQuick.ifEmpty { playableQuick }.map { it.asRxWaveTrack() }
+                val station = strictQuick.map { it.asRxWaveTrack() }
                 if (station.size >= 2) {
                     if (request != playRequestGeneration) return@launch
                     val quickController = controller
