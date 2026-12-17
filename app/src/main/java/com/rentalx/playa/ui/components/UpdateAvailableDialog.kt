@@ -138,9 +138,14 @@ fun UpdateAvailableDialog(
             modifier = Modifier
                 .width(alertWidth())
                 .clip(shape)
+                // Solid surface under the haze: when the effect cannot sample a
+                // source (a dialog over a page that registers no HazeState) its
+                // translucent tint alone leaves the card see-through and the
+                // notes unreadable over the screen behind it (issue #89).
+                .background(MaterialTheme.colorScheme.surface)
                 .then(
                     if (reduceDynamicBlur) {
-                        Modifier.background(MaterialTheme.colorScheme.surface)
+                        Modifier
                     } else {
                         Modifier.optimizedHazeEffect(
                             state = hazeState,
@@ -345,9 +350,12 @@ fun WhatsNewDialog(
             modifier = Modifier
                 .width(alertWidth())
                 .clip(shape)
+                // Same solid base as the update card: the "what's new" window
+                // had the identical see-through defect (issue #89).
+                .background(MaterialTheme.colorScheme.surface)
                 .then(
                     if (reduceDynamicBlur) {
-                        Modifier.background(MaterialTheme.colorScheme.surface)
+                        Modifier
                     } else {
                         Modifier.optimizedHazeEffect(
                             state = hazeState,
