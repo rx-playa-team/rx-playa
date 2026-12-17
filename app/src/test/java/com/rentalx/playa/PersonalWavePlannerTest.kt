@@ -349,6 +349,15 @@ class PersonalWavePlannerTest {
      * the station.
      */
     @Test
+    fun `recording key folds packaging and script across platforms`() {
+        val original = song("a1", "Northern Lights (Remastered)", "Кино", 201)
+        val twin = song("b1", "Northern Lights (Official Audio)", "Kino", 199)
+        assertEquals(PersonalWavePlanner.recordingKey(original), PersonalWavePlanner.recordingKey(twin))
+        val live = song("c1", "Northern Lights (Live)", "Кино", 201)
+        assertTrue(PersonalWavePlanner.recordingKey(live) != PersonalWavePlanner.recordingKey(original))
+    }
+
+    @Test
     fun `an intro by one act does not mask an intro by another`() {
         val mine = PersonalWavePlanner.recordingKey(song("a1", "Intro", "Kesariya", 45))
         val theirs = PersonalWavePlanner.recordingKey(song("b1", "Intro", "Somebody Else", 45))

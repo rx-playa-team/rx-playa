@@ -14,6 +14,7 @@ import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.model.normalizedArtistName
 import com.rentalx.playa.data.soundcloud.SOUNDCLOUD_TRACK_PREFIX
 import com.rentalx.playa.data.personalization.TasteProfile
+import com.rentalx.playa.data.personalization.TasteProfiles
 import com.rentalx.playa.data.personalization.WaveMemory
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.sources.SourceRadio
@@ -407,11 +408,19 @@ private suspend fun loadWaveAutoplayBatch(
         WaveSession.Mode.Personal -> seedSong.radioName ?: RX_WAVE_RADIO_NAME
     }
     val disliked = TrackRatingStore.dislikedSongs()
+    val liked = TrackRatingStore.likedSongs()
     val recentServed = WaveMemory.recentlyServed()
+    val tasteProfile = WaveSession.effectiveProfile(likedFallback = liked, disliked = disliked)
     val picked = ArrayList<Song>(limit)
     fun accept(songs: List<Song>) {
         for (song in songs) {
             if (picked.size >= limit) return
+            if (isUnwantedWaveUpload(song)) continue
+            if (TrackRatingStore.isDisliked(song, disliked)) continue
+            if (liked.any { QueueBuilder.isSameRecording(it, song) }) continue
+            if (song.videoId in recentServed.videoIds ||
+                PersonalWavePlanner.recordingKey(song) in recentServed.recordings
+            ) continue
             if (existing.any { QueueBuilder.isSameRecording(it, song) }) continue
             if (picked.any { QueueBuilder.isSameRecording(it, song) }) continue
             picked += song
@@ -441,6 +450,8 @@ private suspend fun loadWaveAutoplayBatch(
             candidates = yandexBatch,
             existing = existing + picked,
             disliked = disliked,
+            liked = liked,
+            profile = tasteProfile,
             recentServed = recentServed,
             limit = remaining,
         )
@@ -449,14 +460,9 @@ private suspend fun loadWaveAutoplayBatch(
         // taste graph across multiple seeds instead of collapsing into a single
         // artist or replaying the recent window.
         if (filteredYandex.size < (remaining / 2).coerceAtLeast(3) && picked.size < limit) {
-            val effectiveProfile = WaveSession.effectiveProfile(
-                likedFallback = TrackRatingStore.likedSongs(),
-                extraSeeds = existing + picked,
-                disliked = disliked,
-            )
-            val planned = if (!effectiveProfile.isEmpty) {
+            val planned = if (!tasteProfile.isEmpty) {
                 loadPersonalWave(
-                    profile = effectiveProfile,
+                    profile = tasteProfile,
                     disliked = disliked,
                     exclude = existing + picked,
                     limit = limit - picked.size,
@@ -477,6 +483,7 @@ private suspend fun loadWaveAutoplayBatch(
                 it.videoId in recentServed.videoIds ||
                     PersonalWavePlanner.recordingKey(it) in recentServed.recordings
             }
+            .filter { TasteProfiles.hasAffinity(tasteProfile, it) }
         val fallback = QueueBuilder.extend(
             existing = existing,
             candidates = QueueBuilder.rankRelated(seedSong, related),
@@ -543,7 +550,7 @@ private suspend fun fetchTrackWavePool(
     val firstHop = (ytJob.await() + sourceJob.await())
         .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { isStrangerEdit(it, seed) }
-        .distinctBy { it.videoId }
+        .let(RecordingIdentity::distinctSongs)
 
     // Hop 2: query up to 4 distinct artists discovered in hop 1 in parallel so
     // track-seeded waves blend related acts smoothly without drifting off-topic.
@@ -587,22 +594,30 @@ private suspend fun fetchTrackWavePool(
     } else {
         emptyList()
     }
-    (firstHop + secondHop)
+    val finalRows = (firstHop + secondHop)
         .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { isStrangerEdit(it, seed) }
-        .distinctBy { it.videoId }
+        .let(RecordingIdentity::distinctSongs)
+    val liked = TrackRatingStore.likedSongs()
+    finalRows.filterNot { row ->
+        liked.any { QueueBuilder.isSameRecording(it, row) }
+    }
 }
 
 private fun filterWaveCandidates(
     candidates: List<Song>,
     existing: List<Song>,
     disliked: List<Song>,
+    liked: List<Song>,
+    profile: TasteProfile? = null,
     recentServed: WaveMemory.Served,
     limit: Int,
 ): List<Song> {
     val strict = candidates.asSequence()
         .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { TrackRatingStore.isDisliked(it, disliked) }
+        .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
+        .filter { song -> profile == null || TasteProfiles.hasAffinity(profile, song) }
         .filterNot { c -> existing.any { QueueBuilder.isSameRecording(it, c) } }
         .filterNot {
             it.videoId in recentServed.videoIds ||
@@ -643,18 +658,21 @@ suspend fun loadPersonalWave(
     seedBudget: Int = MAX_PERSONAL_WAVE_SEEDS,
 ): Result<List<Song>> {
     val liked = profile.tracks.filter { it.liked && it.song.videoId.isNotBlank() }
+    val deviceLiked = TrackRatingStore.likedSongs().filter { it.videoId.isNotBlank() }
     val baseTracks = liked.ifEmpty {
         profile.tracks
             .filter { it.song.videoId.isNotBlank() && it.song.title.isNotBlank() && it.song.artist.isNotBlank() }
             .sortedByDescending { it.score }
             .take(30)
     }
-    if (baseTracks.isEmpty()) return Result.success(emptyList())
+    if (baseTracks.isEmpty() && deviceLiked.isEmpty()) return Result.success(emptyList())
 
-    val likedArtists = baseTracks
-        .groupBy({ normalizedArtistName(it.song.artist) }, { it })
+    val likedArtists = (liked.map { it.song } + deviceLiked)
+        .filter { it.artist.isNotBlank() }
+        .groupingBy { normalizedArtistName(it.artist) }
+        .eachCount()
         .filterKeys { it.isNotEmpty() }
-        .mapValues { (_, tracks) -> tracks.size.toDouble() }
+        .mapValues { (_, count) -> count.toDouble() }
 
     val dislikedArtists = disliked
         .groupingBy { normalizedArtistName(it.artist) }
@@ -663,7 +681,7 @@ suspend fun loadPersonalWave(
         .keys
 
     // Rule 12: every press asks a different sample of the taste graph.
-    val seedCandidates = (profile.recentLikes.map { it.song } + baseTracks.sortedByDescending { it.score }.map { it.song })
+    val seedCandidates = (profile.recentLikes.map { it.song } + baseTracks.sortedByDescending { it.score }.map { it.song } + deviceLiked)
         .filter { it.videoId.isNotBlank() && it.title.isNotBlank() && it.artist.isNotBlank() }
         .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { normalizedArtistName(it.artist) in dislikedArtists }
@@ -751,7 +769,8 @@ suspend fun loadPersonalWave(
     }
 
     val dislikedRecordings = disliked.mapTo(HashSet()) { PersonalWavePlanner.recordingKey(it) }
-    val likedRecordings = liked.mapTo(HashSet()) { PersonalWavePlanner.recordingKey(it.song) }
+    val likedRecordings = (liked.map { it.song } + deviceLiked)
+        .mapTo(HashSet()) { PersonalWavePlanner.recordingKey(it) }
 
     fun inputFor(
         seedSongs: List<Song>,
@@ -779,7 +798,7 @@ suspend fun loadPersonalWave(
     fun rowsFor(seed: Song): List<Song> {
         val rows = prefetchedRadios[seed.videoId].orEmpty()
         return if (seed.videoId == firstSeedId && personalRotor.isNotEmpty()) {
-            (personalRotor + rows).distinctBy { it.videoId }
+            RecordingIdentity.distinctSongs(personalRotor + rows)
         } else {
             rows
         }
@@ -793,7 +812,6 @@ suspend fun loadPersonalWave(
     val pickedSongs = firstPlan.picks.map { it.song }.toMutableList()
     var rejectedCount = firstPlan.rejects.size
     var seedsAsked = firstPlan.seedsAsked.size
-    var extraGathered: List<Song> = emptyList()
 
     // Fresh radios run dry quickly when YouTube's radio is blocked and the
     // sources only answer an artist-name search: those return the same top rows,
@@ -850,8 +868,6 @@ suspend fun loadPersonalWave(
                     }
                 }.awaitAll().toMap()
             }
-            extraGathered = neighborRadios.values.flatten()
-            val neighborArtists = neighborGroups.mapTo(HashSet()) { it.key }
             val pickedIds = pickedSongs.mapTo(HashSet()) { it.videoId }
             val pickedRecordings = pickedSongs.mapTo(HashSet()) {
                 PersonalWavePlanner.recordingKey(it)
@@ -859,7 +875,9 @@ suspend fun loadPersonalWave(
             val second = PersonalWavePlanner.plan(
                 input = inputFor(
                     seedSongs = seeds + neighborSongs,
-                    history = historyArtists + neighborArtists,
+                    // Neighbours need a second radio to vouch for them too: asking
+                    // their own radio must not count as consensus by itself.
+                    history = historyArtists,
                     videos = recentVideoIds + pickedIds,
                     recordings = recentRecordings + pickedRecordings,
                     count = limit - pickedSongs.size,
@@ -873,29 +891,6 @@ suspend fun loadPersonalWave(
             rejectedCount += second.rejects.size
             seedsAsked += second.seedsAsked.size
         }
-    }
-
-    if (pickedSongs.size < minOf(6, limit)) {
-        // Thin profile (e.g. only 1-2 seeds so multi-radio consensus < 2): supplement
-        // cleanly from gathered radios while keeping dedup, disliked & artist caps intact.
-        val allGathered = (personalRotor + prefetchedRadios.values.flatten() + extraGathered)
-            .filterNot { isUnwantedWaveUpload(it) }
-            .filterNot { normalizedArtistName(it.artist) in dislikedArtists }
-            .filterNot {
-                !ignoreRecent && (
-                    it.videoId in recentVideoIds ||
-                        PersonalWavePlanner.recordingKey(it) in recentRecordings
-                    )
-            }
-            .distinctBy { it.videoId }
-        pickedSongs += QueueBuilder.extend(
-            existing = exclude.toList() + pickedSongs,
-            candidates = allGathered,
-            limit = (limit - pickedSongs.size).coerceAtLeast(0),
-            preferVideos = false,
-            excluded = disliked,
-            seedSong = seeds.firstOrNull(),
-        )
     }
 
     WaveMemory.remember(pickedSongs, nowMs)

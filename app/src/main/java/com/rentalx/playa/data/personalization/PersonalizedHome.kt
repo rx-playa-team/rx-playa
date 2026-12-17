@@ -547,10 +547,14 @@ internal class PersonalizedHome(
         libraryCards: List<ShelfItem>,
     ): List<HomeShelf> {
         val sections = mutableListOf<HomeShelf>()
+        val likedSongs = profile.tracks.filter { it.liked }.map { it.song }
+        fun isLiked(song: Song): Boolean = likedSongs.any { TasteProfiles.sameRecording(it, song) }
         val candidates = recommendationRows.values.flatten()
             .filterNot { isUnwantedWaveUpload(it.song) }
-        val ranked = TasteProfiles.rankCandidates(profile, candidates + profile.tracks.take(PROFILE_CANDIDATE_LIMIT))
+            .filterNot { isLiked(it.song) }
+        val ranked = TasteProfiles.rankCandidates(profile, candidates, requireAffinity = true)
             .filterNot { isUnwantedWaveUpload(it.song) }
+            .filterNot { it.liked || isLiked(it.song) }
         if (!profile.isEmpty) {
             val forYou = ranked.take(24)
             if (forYou.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_for_you), forYou.map(::card))
@@ -642,6 +646,5 @@ internal class PersonalizedHome(
         const val REMOTE_ACTIVATION_DELAY_MS = 350L
         const val REMOTE_RETRY_INTERVAL_MS = 10 * 60_000L
         const val REMOTE_REFRESH_INTERVAL_MS = 15 * 60_000L
-        const val PROFILE_CANDIDATE_LIMIT = 240
     }
 }

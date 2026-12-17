@@ -168,6 +168,16 @@ class PersonalizedTasteProfileTest {
         assertEquals(now, ranked.single().likedAtMs)
     }
 
+    @Test fun `requireAffinity drops recommendations by artists outside the profile`() {
+        val profile = merge(like(song("liked", artist = "Favourite")))
+        val rows = listOf(
+            candidate(song("stranger", "New", "Stranger")),
+            candidate(song("wanted", "New", "Favourite")),
+        )
+        val ranked = TasteProfiles.rankCandidates(profile, rows, requireAffinity = true)
+        assertEquals(listOf("wanted"), ranked.map { it.song.videoId })
+    }
+
     @Test fun `dislikes suppress catalogue duplicates and their recommendations`() {
         val refused = song("one")
         val profile = merge(like(song("other"), HomeSource.SPOTIFY),

@@ -10,6 +10,7 @@ import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.yandex.YandexMusicApi
 import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.QueueBuilder
+import com.rentalx.playa.playback.RecordingIdentity
 import com.rentalx.playa.playback.isUnwantedWaveUpload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -78,9 +79,6 @@ object SourceRadio {
     /** How many batches one call walks, so a press never waits on the whole day. */
     private const val WAVE_MAX_PAGES = 4
 
-    /** Favourites the rotor did not offer, brought into the station itself. */
-    private const val LIKES_PER_WAVE = 3
-
     /**
      * The account's own «Моя волна», when there is an account at all.
      *
@@ -136,30 +134,15 @@ object SourceRadio {
         val playable = rows
             .filterNot { isUnwantedWaveUpload(it) }
             .filterNot { TrackRatingStore.isDisliked(it, disliked) }
+            // RX Wave recommends music the listener does not already have:
+            // a liked song is not a suggestion, and the rotor's own favourites
+            // used to be led first plus a few more injected on every refill.
+            .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
         val nonRecent = playable.filterNot { song ->
             song.videoId in recentServed.videoIds ||
                 PersonalWavePlanner.recordingKey(song) in recentServed.recordings
         }
-        val pool = nonRecent
-        // A thumb-down is a verdict on the recording, not on the artist: the
-        // same track from another provider is still refused. A like is a
-        // stronger vote than the rotor's guess, so its own rows lead the station
-        // and a few favourites the rotor never offered come along with them.
-        val (favourites, rest) = pool.partition { song ->
-            liked.any { QueueBuilder.isSameRecording(it, song) }
-        }
-        val extras = liked.asSequence()
-            .filter { it.videoId.isNotBlank() }
-            .filterNot { isUnwantedWaveUpload(it) }
-            .filterNot { like ->
-                like.videoId in recentServed.videoIds ||
-                    PersonalWavePlanner.recordingKey(like) in recentServed.recordings
-            }
-            .filterNot { like -> playable.any { QueueBuilder.isSameRecording(like, it) } }
-            .filter { servedWaveIds.add("liked:${it.videoId}") }
-            .take(LIKES_PER_WAVE)
-            .toList()
-        val result = favourites + extras + rest
+        val result = nonRecent
         TrackLog.d(
             "Playa",
             "wave radio: personal rotor → ${rows.size} tracks, ${result.size} after ratings/dedup, " +
@@ -187,9 +170,6 @@ object SourceRadio {
         cache[cacheKey]?.let { (at, rows) ->
             if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
         }
-        val seedKey = seed.durationMillis()
-            .let { if (it <= 0) "" else (it / 1000 / 2).toString() }
-
         val rows = coroutineScope {
             val nonYouTube = SourceRegistry.active()
                 .filter { it.kind != SourceKind.YOUTUBE }
@@ -220,15 +200,14 @@ object SourceRadio {
                 .awaitAll()
                 .flatten()
         }.filterNot { isUnwantedWaveUpload(it) }
-            .filterNot { it.videoId == seed.videoId }
-            .filterNot { candidate ->
-                // The same recording from another catalogue is not a new track.
-                artist.isNotBlank() &&
-                    normalizedArtistName(candidate.artist) == artist &&
-                    candidate.title.equals(seed.title, ignoreCase = true) &&
-                    (seedKey.isEmpty() || candidate.durationMillis().let { if (it <= 0) "" else (it / 1000 / 2).toString() } == seedKey)
+            // A source search by artist name can return rows credited to
+            // somebody else (sponsored results, mismatched search hits);
+            // Radio recommendations stay with the seed's artists.
+            .filter { candidate ->
+                artist.isBlank() || TrackMatcher.sharesArtist(artist, candidate.artist)
             }
-            .distinctBy { it.videoId }
+            .filterNot { RecordingIdentity.sameRecording(seed, it) }
+            .let(RecordingIdentity::distinctSongs)
 
         TrackLog.d("Playa", "wave radio: \"$query\" → ${rows.size} tracks from non-YouTube sources")
         if (cache.size > 32) cache.clear()
@@ -271,12 +250,11 @@ object SourceRadio {
             allSeeds.map { candidate -> async { related(candidate, perSeedLimit) } }.awaitAll()
         }
         val out = ArrayList<Song>(limit * 2)
-        val seenIds = HashSet<String>()
         val maxLen = batches.maxOfOrNull { it.size } ?: 0
         for (i in 0 until maxLen) {
             for (batch in batches) {
                 val track = batch.getOrNull(i) ?: continue
-                if (seenIds.add(track.videoId)) out += track
+                if (out.none { RecordingIdentity.sameRecording(it, track) }) out += track
             }
         }
         return out

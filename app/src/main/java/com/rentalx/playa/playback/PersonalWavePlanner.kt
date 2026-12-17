@@ -121,7 +121,7 @@ internal object PersonalWavePlanner {
      * "Outro" in the library one track — one of them was dropped as a duplicate
      * of the other, and never reached the station at all.
      */
-    data class RecordingKey(val title: String, val seconds: Int, val artist: String = "")
+    data class RecordingKey(val title: String, val artist: String = "", val versions: String = "")
 
     data class Pick(val song: Song, val score: Double, val reason: String, val fresh: Boolean = true)
     data class Reject(val song: Song, val reason: String)
@@ -210,12 +210,9 @@ internal object PersonalWavePlanner {
         RegexOption.IGNORE_CASE,
     )
 
-    fun recordingKey(song: Song): RecordingKey = recordingKey(song.title, song.durationMillis(), song.artist)
-
-    /** Same key without a [Song] at hand: what [WaveMemory] keeps between runs. */
-    fun recordingKey(title: String, durationMs: Long, artist: String = ""): RecordingKey {
-        val seconds = durationMs.let { if (it <= 0L) 0 else (it / 1000L).toInt() }
-        return RecordingKey(TrackText.titleKey(title), seconds / 2, normalizedArtistName(artist))
+    fun recordingKey(song: Song): RecordingKey {
+        val parsed = RecordingIdentity.title(song.title, song.artist)
+        return RecordingKey(parsed.core, RecordingIdentity.artistKey(song), parsed.versions)
     }
 
     /**
@@ -253,7 +250,9 @@ internal object PersonalWavePlanner {
             if (tracks.isEmpty()) continue
             asked += seed.song
             radios += tracks
+            val seedArtist = normalizedArtistName(seed.song.artist)
             tracks.mapTo(HashSet()) { normalizedArtistName(it.artist) }
+                .filterTo(HashSet()) { it != seedArtist }
                 .forEach { artist -> artistHits[artist] = (artistHits[artist] ?: 0) + 1 }
             candidates += tracks
         }
@@ -403,17 +402,16 @@ internal object PersonalWavePlanner {
         // Dedupe is last, so a row that both repeats and is junk is reported as
         // junk rather than as a duplicate of junk.
         if (!seenIds.add(song.videoId)) return "дубль по id" to false
-        if (!seenRecordings.add(key)) return "дубль по названию и длительности" to true
+        if (!seenRecordings.add(key)) return "дубль по названию и артисту" to true
         if (artist in input.likedArtists) return null
         val hits = artistHits[artist] ?: 0
         // A newcomer has to be a neighbour: named by more than one radio, and
         // not by all of them. An unknown artist that *every* radio pushes is
         // the platform's own promotion — a chart act — and that is exactly the
-        // "leftover pop" this station kept serving.
-        // History alone is still not a pass: an artist the device has actually
-        // played needs one radio to name them, and that widens the pool without
-        // letting autoplay's own leftovers back in.
-        if (hits < 2 && !(hits >= 1 && artist in historyConfirmed)) {
+        // "leftover pop" this station kept serving. History alone is a scoring
+        // hint, never a pass: a familiar act still needs a second radio to
+        // vouch for it, so autoplay's own leftovers cannot re-enter by history.
+        if (hits < 2) {
             return "артист не из вкуса и не подтверждён нишей ($hits радио)" to true
         }
         if (radiosAsked > 2 && hits * 2 >= radiosAsked) {
@@ -431,7 +429,9 @@ internal object PersonalWavePlanner {
         artistHits: Map<String, Int>,
     ): Double {
         var score = 0.0
-        if (artist in input.likedArtists) score += LIKED_ARTIST_BONUS + (input.likedArtists[artist] ?: 0.0)
+        if (artist in input.likedArtists) {
+            score += LIKED_ARTIST_BONUS + minOf(2.0, (input.likedArtists[artist] ?: 0.0) * 0.25)
+        }
         if (artist in historyConfirmed) score += HISTORY_ARTIST_BONUS
         if (artist in seedArtists) score += SEED_ARTIST_BONUS
         score += (artistHits[artist] ?: 0) * CONSENSUS_BONUS

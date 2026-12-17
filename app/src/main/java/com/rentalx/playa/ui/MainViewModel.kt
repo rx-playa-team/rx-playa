@@ -135,6 +135,7 @@ import com.rentalx.playa.playback.BoundedContextRequests
 import com.rentalx.playa.playback.DirectSourceGate
 import com.rentalx.playa.playback.contextEntryKey
 import com.rentalx.playa.playback.StreamChoice
+import com.rentalx.playa.playback.RecordingIdentity
 import com.rentalx.playa.playback.TrackText
 import com.rentalx.playa.playback.isUnwantedWaveUpload
 import com.rentalx.playa.ui.screens.CACHE_FOLDER_BROWSE_ID
@@ -2472,15 +2473,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         disliked: List<Song>,
     ): List<ShelfItem> {
         val seed = taste.firstOrNull()?.song ?: return emptyList()
+        val profile = _personalizedHome.value.profile
         val related = withTimeoutOrNull(RECOMMEND_RADIO_TIMEOUT_MS) {
             YtMusicRepository.radio(seed.videoId).getOrNull()
         }.orEmpty()
         val seen = alreadyRanked.mapNotNull { it.videoId }.toSet() + seed.videoId
-        return related.asSequence()
-            .filterNot { isUnwantedWaveUpload(it) }
-            .filterNot { TrackRatingStore.isDisliked(it, disliked) }
-            .filterNot { it.videoId in seen }
-            .distinctBy { it.videoId }
+        return RecordingIdentity.distinctSongs(
+            related.asSequence()
+                .filterNot { isUnwantedWaveUpload(it) }
+                .filterNot { TrackRatingStore.isDisliked(it, disliked) }
+                .filter { TasteProfiles.hasAffinity(profile, it) }
+                .filterNot { it.videoId in seen }
+                .toList(),
+        ).asSequence()
             .take(MAX_RECOMMENDED_ITEMS)
             .map { song ->
                 ShelfItem(

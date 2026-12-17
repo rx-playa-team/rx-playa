@@ -3,6 +3,7 @@ package com.rentalx.playa.data.personalization
 import android.content.Context
 import android.content.SharedPreferences
 import com.rentalx.playa.data.model.Song
+import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.playback.PersonalWavePlanner
 import kotlinx.serialization.Serializable
@@ -31,9 +32,10 @@ internal object WaveMemory {
         val seconds: Int,
         val atMs: Long,
         // Defaulted rather than required: entries written by an earlier build
-        // have no artist, and refusing them would empty the cooldown after an
-        // update.
+        // have no artist or versions, and refusing them would empty the
+        // cooldown after an update.
         val artistKey: String = "",
+        val versions: String = "",
     )
 
     /** How long a served track stays out of the wave. */
@@ -100,7 +102,7 @@ internal object WaveMemory {
         val recordings = HashSet<PersonalWavePlanner.RecordingKey>(tail.size)
         tail.forEach {
             ids += it.id
-            recordings += PersonalWavePlanner.RecordingKey(it.titleKey, it.seconds, it.artistKey)
+            recordings += PersonalWavePlanner.RecordingKey(it.titleKey, it.artistKey, it.versions)
         }
         return Served(ids, recordings)
     }
@@ -117,10 +119,17 @@ internal object WaveMemory {
             entries.removeAll { existing ->
                 existing.id == song.videoId ||
                     (existing.titleKey == key.title &&
-                        existing.seconds == key.seconds &&
-                        existing.artistKey == key.artist)
+                        existing.artistKey == key.artist &&
+                        existing.versions == key.versions)
             }
-            entries += Entry(song.videoId, key.title, key.seconds, nowMs, key.artist)
+            entries += Entry(
+                id = song.videoId,
+                titleKey = key.title,
+                seconds = (song.durationMillis() / 1000L).toInt().coerceAtLeast(0),
+                atMs = nowMs,
+                artistKey = key.artist,
+                versions = key.versions,
+            )
         }
         while (entries.size > MAX_ENTRIES) entries.removeAt(0)
         persist()

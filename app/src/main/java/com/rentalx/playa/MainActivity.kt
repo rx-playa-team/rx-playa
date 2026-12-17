@@ -295,6 +295,7 @@ import com.rentalx.playa.playback.OfflineWave
 import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.WaveSession
 import com.rentalx.playa.playback.asRxWaveTrack
+import com.rentalx.playa.data.personalization.TasteProfiles
 import com.rentalx.playa.data.personalization.WaveMemory
 import com.rentalx.playa.playback.playSongs
 import com.rentalx.playa.playback.BoundedQueuePlanner
@@ -2449,6 +2450,7 @@ private fun PlayaApp(
                 return@launch
             }
             val disliked = TrackRatingStore.dislikedSongs()
+            val liked = TrackRatingStore.likedSongs()
             val inQueue = player.queue.mapTo(HashSet()) { it.videoId }
             val recentServed = WaveMemory.recentlyServed()
             if (!offline) {
@@ -2461,6 +2463,8 @@ private fun PlayaApp(
                     .filterNot { it.videoId in inQueue }
                     .filterNot { isUnwantedWaveUpload(it) }
                     .filterNot { TrackRatingStore.isDisliked(it, disliked) }
+                    .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
+                    .filter { song -> TasteProfiles.hasAffinity(profile, song) }
                     .distinctBy { PersonalWavePlanner.recordingKey(it) }
                 val strictQuick = playableQuick.filterNot {
                     it.videoId in recentServed.videoIds ||

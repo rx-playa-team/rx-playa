@@ -7,6 +7,7 @@ import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.data.personalization.TasteProfile
 import com.rentalx.playa.data.personalization.WaveMemory
 import com.rentalx.playa.playback.RX_WAVE_RADIO_NAME
+import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.RX_WAVE_SOURCE_ID
 import com.rentalx.playa.playback.WAVE_TARGET_UPCOMING
 import com.rentalx.playa.playback.WaveSession
@@ -127,6 +128,15 @@ class RxWaveOverhaulTest {
         assertTrue(profile.tracks.any { it.song.videoId == "l1" && it.liked })
         assertTrue(profile.tracks.any { it.song.videoId == "s1" })
         assertTrue(profile.dislikes.any { it.videoId == "d1" })
+    }
+
+    @Test
+    fun `wave memory remembers packaging twins as one recording`() {
+        WaveMemory.resetForTest()
+        val first = song("p1", "Northern Lights (Remastered)", "Artist")
+        val twin = song("p2", "Northern Lights (Official Audio)", "Artist")
+        WaveMemory.remember(listOf(first))
+        assertTrue(PersonalWavePlanner.recordingKey(twin) in WaveMemory.recentlyServed().recordings)
     }
 
     @Test

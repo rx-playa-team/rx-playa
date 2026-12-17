@@ -7,6 +7,7 @@ import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.model.normalizedArtistName
 import com.rentalx.playa.data.spotify.isSpotifySourceTrack
 import com.rentalx.playa.data.sources.TrackMatcher
+import com.rentalx.playa.playback.RecordingIdentity
 import com.rentalx.playa.playback.TrackText
 import kotlin.math.abs
 import kotlin.math.exp
@@ -73,7 +74,7 @@ object TasteProfiles {
             }
         val dislikes = active.filter { it.kind == TasteSignalKind.DISLIKE }.mapNotNull { it.song }
         val dislikedIds = dislikes.mapTo(HashSet()) { it.videoId }
-        val dislikedTitles = dislikes.groupBy { titleKey(it.title) }
+        val dislikedTitles = dislikes.groupBy { titleKey(it) }
         val groups = LinkedHashMap<String, MutableList<MutableTrack>>()
         val byId = HashMap<String, MutableTrack>()
         val artistScores = LinkedHashMap<String, MutableArtist>()
@@ -94,7 +95,7 @@ object TasteProfiles {
                 return@forEach
             }
             val song = signal.song?.takeIf { it.title.isNotBlank() && it.videoId.isNotBlank() } ?: return@forEach
-            val title = titleKey(song.title)
+            val title = titleKey(song)
             if (signal.kind == TasteSignalKind.DISLIKE || song.videoId in dislikedIds ||
                 dislikedTitles[title].orEmpty().any { sameRecording(song, it) }
             ) return@forEach
@@ -133,14 +134,18 @@ object TasteProfiles {
         return TasteProfile(tracks, artists, dislikes)
     }
 
-    fun rankCandidates(profile: TasteProfile, candidates: List<TasteTrack>): List<TasteTrack> {
+    fun rankCandidates(
+        profile: TasteProfile,
+        candidates: List<TasteTrack>,
+        requireAffinity: Boolean = false,
+    ): List<TasteTrack> {
         val distinct = mutableListOf<TasteTrack>()
         val byId = HashMap<String, Int>()
         val byTitle = HashMap<String, MutableList<Int>>()
         val dislikedIds = profile.dislikes.mapTo(HashSet()) { it.videoId }
-        val dislikedTitles = profile.dislikes.groupBy { titleKey(it.title) }
+        val dislikedTitles = profile.dislikes.groupBy { titleKey(it) }
         candidates.forEach { candidate ->
-            val title = titleKey(candidate.song.title)
+            val title = titleKey(candidate.song)
             if (candidate.song.videoId in dislikedIds ||
                 dislikedTitles[title].orEmpty().any { sameRecording(it, candidate.song) }
             ) return@forEach
@@ -176,14 +181,26 @@ object TasteProfiles {
         }
         val artistScores = profile.artists.associate { normalizedArtistName(it.artist.name) to it.score }
         // Compute each score once. A sort comparator must not scan and normalize the entire artist library.
-        val ranked = distinct.map { candidate ->
+        val ranked = distinct.mapNotNull { candidate ->
             val names = candidate.song.artists.map { normalizedArtistName(it.name) }
                 .ifEmpty { listOf(normalizedArtistName(candidate.song.artist)) }.toSet()
             val affinity = names.sumOf { artistScores[it] ?: 0.0 }
+            if (requireAffinity && profile.artists.isNotEmpty() && affinity <= 0.0) return@mapNotNull null
             candidate to (candidate.score + ln(1.0 + affinity))
         }.sortedWith(compareByDescending<Pair<TasteTrack, Double>> { it.second }
             .thenBy { it.first.song.videoId }).map { it.first }
         return diversify(ranked)
+    }
+
+    /** Whether [song] has at least one credited artist already in [profile]'s taste. */
+    fun hasAffinity(profile: TasteProfile, song: Song): Boolean {
+        if (profile.artists.isEmpty()) return true
+        val songArtists = RecordingIdentity.artistNames(song)
+        if (songArtists.isEmpty()) return false
+        return profile.artists.any { taste ->
+            val known = RecordingIdentity.artistNames(taste.artist.name)
+            known.any { k -> songArtists.any { a -> RecordingIdentity.sameArtistName(k, a) } }
+        }
     }
 
     /**
@@ -214,21 +231,10 @@ object TasteProfiles {
         return out
     }
 
-    fun sameRecording(left: Song, right: Song): Boolean {
-        if (left.videoId.isNotBlank() && left.videoId == right.videoId) return true
-        if (titleKey(left.title) != titleKey(right.title)) return false
-        if (!TrackMatcher.sharesArtist(left.artist, right.artist)) return false
-        if (left.isExplicit != null && right.isExplicit != null && left.isExplicit != right.isExplicit) return false
-        val a = left.durationMillis()
-        val b = right.durationMillis()
-        // A lyric, live or music-video upload of one recording runs tens of
-        // seconds off the album cut, so an exact-title, shared-credit pair
-        // is given room for that instead of counting as two songs.
-        return a <= 0L || b <= 0L || abs(a - b) <= 30000L
-    }
+    fun sameRecording(left: Song, right: Song): Boolean = RecordingIdentity.sameRecording(left, right)
 
 
-    private fun titleKey(title: String): String = TrackText.titleKey(title)
+    private fun titleKey(song: Song): String = RecordingIdentity.titleKey(song.title, song.artist)
 
     private fun weight(signal: TasteSignal, nowMs: Long): Double {
         val days = signal.atMs?.let { (nowMs - it).coerceAtLeast(0L) / 86_400_000.0 }
