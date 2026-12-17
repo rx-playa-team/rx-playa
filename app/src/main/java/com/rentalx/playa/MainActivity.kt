@@ -295,7 +295,6 @@ import com.rentalx.playa.playback.OfflineWave
 import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.WaveSession
 import com.rentalx.playa.playback.asRxWaveTrack
-import com.rentalx.playa.data.personalization.TasteProfiles
 import com.rentalx.playa.data.personalization.WaveMemory
 import com.rentalx.playa.playback.playSongs
 import com.rentalx.playa.playback.BoundedQueuePlanner
@@ -541,10 +540,14 @@ private const val MAX_TIMELINE_REBUILD = 200
 private suspend fun freshPersonalWave(
     profile: com.rentalx.playa.data.personalization.TasteProfile,
     queue: List<Song>,
-): List<Song> =
-    runCatching { loadPersonalWave(profile, exclude = queue) }
-        .onFailure { if (it is CancellationException) throw it }
-        .getOrNull()?.getOrNull().orEmpty()
+): List<Song> {
+    suspend fun plan(ignoreRecent: Boolean): List<Song> =
+        runCatching { loadPersonalWave(profile, exclude = queue, ignoreRecent = ignoreRecent) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()?.getOrNull().orEmpty()
+    val fresh = plan(ignoreRecent = false)
+    return fresh.ifEmpty { plan(ignoreRecent = true) }
+}
 
 /**
  * Pauses [appBackdrop] while a page is actively scrolling, without storing
@@ -2479,7 +2482,6 @@ private fun PlayaApp(
                     .filterNot { isUnwantedWaveUpload(it) }
                     .filterNot { TrackRatingStore.isDisliked(it, disliked) }
                     .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
-                    .filter { song -> TasteProfiles.hasAffinity(profile, song) }
                     .distinctBy { PersonalWavePlanner.recordingKey(it) }
                 val strictQuick = playableQuick.filterNot {
                     it.videoId in recentServed.videoIds ||

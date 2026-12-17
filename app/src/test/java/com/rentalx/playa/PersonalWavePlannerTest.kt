@@ -365,4 +365,70 @@ class PersonalWavePlannerTest {
         assertTrue("two acts sharing a title became one recording", mine != theirs)
         assertEquals("one master under two ids must stay one recording", mine, sameMaster)
     }
+
+    @Test
+    fun `a lone radio still yields a station when no second radio can nominate`() {
+        val seed = song("seed1", "Seed Song", "Seed Artist", 180)
+        val rows = listOf(
+            song("row1", "Row One", "Neighbour Alpha", 200),
+            song("row2", "Row Two", "Neighbour Beta", 210),
+            song("row3", "Row Three", "Seed Artist", 190),
+        )
+        val result = runBlocking {
+            PersonalWavePlanner.plan(
+                input = PersonalWavePlanner.Input(
+                    seeds = listOf(PersonalWavePlanner.Seed(seed, liked = true)),
+                    likedRecordings = emptySet(),
+                    likedArtists = mapOf(normalizedArtistName("Seed Artist") to 1.0),
+                    historyArtists = emptySet(),
+                    dislikedArtists = emptySet(),
+                    dislikedRecordings = emptySet(),
+                    limit = 5,
+                    random = kotlin.random.Random(1),
+                    allowRepeats = false,
+                ),
+                radio = { rows },
+            )
+        }
+        // The newcomer passes on its single nomination (a second radio cannot
+        // exist here); the discovery quota still paces the rest.
+        val ids = result.picks.map { it.song.videoId }.toSet()
+        assertTrue("single-radio newcomer must pass: $ids", "row2" in ids)
+        assertTrue("liked seed artist must stay: $ids", "row3" in ids)
+        assertEquals(2, result.picks.size)
+    }
+
+    @Test
+    fun `a history artist nominated by one radio passes when several radios answered`() {
+        val seedA = song("sa", "Seed A", "Liked A", 180)
+        val seedB = song("sb", "Seed B", "Liked B", 180)
+        val seedC = song("sc", "Seed C", "Liked C", 180)
+        val familiar = song("fam1", "Familiar Track", "Familiar Act", 200)
+        val stranger = song("str1", "Stranger Track", "Nobody Heard", 200)
+        val radios = mapOf(
+            seedA.videoId to listOf(familiar, stranger),
+            seedB.videoId to listOf(song("sb1", "B Side", "Liked B", 190)),
+            seedC.videoId to listOf(song("sc1", "C Side", "Liked C", 190)),
+        )
+        val result = runBlocking {
+            PersonalWavePlanner.plan(
+                input = PersonalWavePlanner.Input(
+                    seeds = listOf(seedA, seedB, seedC).map { PersonalWavePlanner.Seed(it, liked = true) },
+                    likedRecordings = emptySet(),
+                    likedArtists = listOf("Liked A", "Liked B", "Liked C")
+                        .associate { normalizedArtistName(it) to 1.0 },
+                    historyArtists = setOf(normalizedArtistName("Familiar Act")),
+                    dislikedArtists = emptySet(),
+                    dislikedRecordings = emptySet(),
+                    limit = 10,
+                    random = kotlin.random.Random(1),
+                    allowRepeats = false,
+                ),
+                radio = { seed -> radios[seed.videoId].orEmpty() },
+            )
+        }
+        val ids = result.picks.map { it.song.videoId }.toSet()
+        assertTrue("familiar artist with one nomination must pass", "fam1" in ids)
+        assertTrue("unknown artist with one nomination must stay out", "str1" !in ids)
+    }
 }

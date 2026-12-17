@@ -14,7 +14,6 @@ import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.model.normalizedArtistName
 import com.rentalx.playa.data.soundcloud.SOUNDCLOUD_TRACK_PREFIX
 import com.rentalx.playa.data.personalization.TasteProfile
-import com.rentalx.playa.data.personalization.TasteProfiles
 import com.rentalx.playa.data.personalization.WaveMemory
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.sources.SourceRadio
@@ -423,15 +422,15 @@ private suspend fun loadWaveAutoplayBatch(
     val playedRecently = WaveSession.recentlyPlayedSongs()
     val tasteProfile = WaveSession.effectiveProfile(likedFallback = liked, disliked = disliked)
     val picked = ArrayList<Song>(limit)
-    fun accept(songs: List<Song>) {
+    fun accept(songs: List<Song>, allowRecent: Boolean = false) {
         for (song in songs) {
             if (picked.size >= limit) return
             if (isUnwantedWaveUpload(song)) continue
             if (TrackRatingStore.isDisliked(song, disliked)) continue
             if (liked.any { QueueBuilder.isSameRecording(it, song) }) continue
-            if (playedRecently.any { QueueBuilder.isSameRecording(it, song) }) continue
-            if (song.videoId in recentServed.videoIds ||
-                PersonalWavePlanner.recordingKey(song) in recentServed.recordings
+            if (!allowRecent && playedRecently.any { QueueBuilder.isSameRecording(it, song) }) continue
+            if (!allowRecent && (song.videoId in recentServed.videoIds ||
+                PersonalWavePlanner.recordingKey(song) in recentServed.recordings)
             ) continue
             if (existing.any { QueueBuilder.isSameRecording(it, song) }) continue
             if (picked.any { QueueBuilder.isSameRecording(it, song) }) continue
@@ -463,7 +462,6 @@ private suspend fun loadWaveAutoplayBatch(
             existing = existing + picked,
             disliked = disliked,
             liked = liked,
-            profile = tasteProfile,
             recentServed = recentServed,
             limit = remaining,
         )
@@ -472,7 +470,7 @@ private suspend fun loadWaveAutoplayBatch(
         // taste graph across multiple seeds instead of collapsing into a single
         // artist or replaying the recent window.
         if (filteredYandex.size < (remaining / 2).coerceAtLeast(3) && picked.size < limit) {
-            val planned = if (!tasteProfile.isEmpty) {
+            var planned = if (!tasteProfile.isEmpty) {
                 loadPersonalWave(
                     profile = tasteProfile,
                     disliked = disliked,
@@ -483,28 +481,39 @@ private suspend fun loadWaveAutoplayBatch(
             } else {
                 emptyList()
             }
-            accept(planned)
+            var relaxed = false
+            if (planned.isEmpty() && !tasteProfile.isEmpty) {
+                // A dry fresh pool must still produce a station: replay what the
+                // recent window hid instead of handing back an empty wave.
+                planned = loadPersonalWave(
+                    profile = tasteProfile,
+                    disliked = disliked,
+                    exclude = existing + picked,
+                    limit = limit - picked.size,
+                    seedBudget = WAVE_REFILL_SEEDS,
+                    ignoreRecent = true,
+                ).getOrNull().orEmpty()
+                relaxed = planned.isNotEmpty()
+            }
+            accept(planned, allowRecent = relaxed)
         }
     }
 
-    if (picked.isEmpty() && activeMode !is WaveSession.Mode.Track) {
-        // Last resort: diverse source radio from current track + queue neighbors,
-        // fresh only — a wave with nothing new is shorter, never a loop.
-        val related = fetchTrackWavePool(seedSong, existing, limit)
-            .filterNot {
-                it.videoId in recentServed.videoIds ||
-                    PersonalWavePlanner.recordingKey(it) in recentServed.recordings
-            }
-            .filter { TasteProfiles.hasAffinity(tasteProfile, it) }
+    if (picked.isEmpty()) {
+        // Last resort: source radio from current track + queue neighbors. When
+        // the fresh pool is dry the recent window is lifted; disliked, liked
+        // and AI rows still never pass.
+        val seed = (activeMode as? WaveSession.Mode.Track)?.seed ?: seedSong
+        val related = fetchTrackWavePool(seed, existing, limit, relaxFresh = true)
         val fallback = QueueBuilder.extend(
             existing = existing,
-            candidates = QueueBuilder.rankRelated(seedSong, related),
+            candidates = QueueBuilder.rankRelated(seed, related),
             limit = limit,
-            preferVideos = seedSong.isVideo,
+            preferVideos = seed.isVideo,
             excluded = disliked,
-            seedSong = seedSong,
+            seedSong = seed,
         )
-        accept(fallback)
+        accept(fallback, allowRecent = true)
     }
 
     if (picked.isEmpty()) return Result.success(emptyList())
@@ -553,6 +562,7 @@ private suspend fun fetchTrackWavePool(
     seed: Song,
     neighbors: List<Song>,
     targetSize: Int,
+    relaxFresh: Boolean = false,
 ): List<Song> = coroutineScope {
     val ytJob = async {
         val vid = youtubeSeedFor(seed) ?: return@async emptyList<Song>()
@@ -614,7 +624,7 @@ private suspend fun fetchTrackWavePool(
     val playedRecently = WaveSession.recentlyPlayedSongs()
     finalRows.filterNot { row ->
         liked.any { QueueBuilder.isSameRecording(it, row) } ||
-            playedRecently.any { QueueBuilder.isSameRecording(it, row) }
+            (!relaxFresh && playedRecently.any { QueueBuilder.isSameRecording(it, row) })
     }
 }
 
@@ -623,7 +633,6 @@ private fun filterWaveCandidates(
     existing: List<Song>,
     disliked: List<Song>,
     liked: List<Song>,
-    profile: TasteProfile? = null,
     recentServed: WaveMemory.Served,
     limit: Int,
 ): List<Song> {
@@ -631,7 +640,6 @@ private fun filterWaveCandidates(
         .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { TrackRatingStore.isDisliked(it, disliked) }
         .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
-        .filter { song -> profile == null || TasteProfiles.hasAffinity(profile, song) }
         .filterNot { c -> existing.any { QueueBuilder.isSameRecording(it, c) } }
         .filterNot {
             it.videoId in recentServed.videoIds ||

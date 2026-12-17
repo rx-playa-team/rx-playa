@@ -2473,7 +2473,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         disliked: List<Song>,
     ): List<ShelfItem> {
         val seed = taste.firstOrNull()?.song ?: return emptyList()
-        val profile = _personalizedHome.value.profile
         val related = withTimeoutOrNull(RECOMMEND_RADIO_TIMEOUT_MS) {
             YtMusicRepository.radio(seed.videoId).getOrNull()
         }.orEmpty()
@@ -2482,7 +2481,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             related.asSequence()
                 .filterNot { isUnwantedWaveUpload(it) }
                 .filterNot { TrackRatingStore.isDisliked(it, disliked) }
-                .filter { TasteProfiles.hasAffinity(profile, it) }
                 .filterNot { it.videoId in seen }
                 .toList(),
         ).asSequence()

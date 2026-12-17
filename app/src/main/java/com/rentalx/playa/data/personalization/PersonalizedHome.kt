@@ -511,34 +511,41 @@ internal class PersonalizedHome(
         val artists = profile.artists.take(3).map { it.artist.name }
         if (artists.isEmpty()) return
         recommendationJob = scope.launch {
-            val gate = Semaphore(2)
-            val rows = sources.map { source -> async {
-                gate.withPermit {
-                    // Every top artist is asked on every source: asking only
-                    // the first one is what narrowed the feed to a single act,
-                    // and a source whose first artist has no answer (SoundCloud
-                    // often does not) looked like an empty page.
-                    val result = coroutineScope {
-                        artists.map { artist ->
-                            async {
-                                try {
-                                    withTimeoutOrNull(15_000L) {
-                                        providers.recommendations(source, artist, yandexToken)
-                                    }.orEmpty()
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    emptyList()
+            val gate = Semaphore(4)
+            coroutineScope {
+                sources.forEach { source ->
+                    launch {
+                        // Each source is bounded on its own and committed as it
+                        // lands: one hung catalogue (Yandex behind a dead tunnel)
+                        // must not hold the whole home page blank until its
+                        // timeout, nor stop the other sources from painting.
+                        val result = gate.withPermit {
+                            withTimeoutOrNull(SOURCE_RECOMMENDATION_BUDGET_MS) {
+                                coroutineScope {
+                                    artists.map { artist ->
+                                        async {
+                                            try {
+                                                withTimeoutOrNull(ARTIST_RECOMMENDATION_TIMEOUT_MS) {
+                                                    providers.recommendations(source, artist, yandexToken)
+                                                }.orEmpty()
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                emptyList()
+                                            }
+                                        }
+                                    }.awaitAll().flatten()
                                 }
-                            }
-                        }.awaitAll().flatten()
+                            }.orEmpty()
+                        }
+                        if (!visible || key != recommendationKey || accounts != snapshots.accountSnapshot()) {
+                            return@launch
+                        }
+                        recommendations = recommendations + (source to result)
+                        rebuild()
                     }
-                    source to result
                 }
-            } }.awaitAll().toMap()
-            if (!visible || key != recommendationKey || accounts != snapshots.accountSnapshot()) return@launch
-            recommendations = rows
-            rebuild()
+            }
         }
     }
 
@@ -555,7 +562,13 @@ internal class PersonalizedHome(
         val candidates = recommendationRows.values.flatten()
             .filterNot { isUnwantedWaveUpload(it.song) }
             .filterNot { isLiked(it.song) }
-        val ranked = TasteProfiles.rankCandidates(profile, candidates, requireAffinity = true)
+        val strictRanked = TasteProfiles.rankCandidates(profile, candidates, requireAffinity = true)
+        // A strict affinity pass can empty the page when the providers answer
+        // with neighbouring artists. An empty home is worse than a broader one,
+        // so fall back to ranking without the gate when it filtered everything.
+        val ranked = (strictRanked.ifEmpty {
+            if (candidates.isEmpty()) emptyList() else TasteProfiles.rankCandidates(profile, candidates)
+        })
             .filterNot { isUnwantedWaveUpload(it.song) }
             .filterNot { it.liked || isLiked(it.song) }
         fun varied(items: List<TasteTrack>, max: Int, perArtist: Int = 4): List<TasteTrack> {
@@ -662,5 +675,7 @@ internal class PersonalizedHome(
         const val REMOTE_ACTIVATION_DELAY_MS = 350L
         const val REMOTE_RETRY_INTERVAL_MS = 10 * 60_000L
         const val REMOTE_REFRESH_INTERVAL_MS = 15 * 60_000L
+        const val SOURCE_RECOMMENDATION_BUDGET_MS = 7_000L
+        const val ARTIST_RECOMMENDATION_TIMEOUT_MS = 5_000L
     }
 }

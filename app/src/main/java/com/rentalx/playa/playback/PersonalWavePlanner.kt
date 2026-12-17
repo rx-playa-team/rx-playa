@@ -250,17 +250,14 @@ internal object PersonalWavePlanner {
             if (tracks.isEmpty()) continue
             asked += seed.song
             radios += tracks
-            val seedArtist = normalizedArtistName(seed.song.artist)
             tracks.mapTo(HashSet()) { normalizedArtistName(it.artist) }
-                .filterTo(HashSet()) { it != seedArtist }
                 .forEach { artist -> artistHits[artist] = (artistHits[artist] ?: 0) + 1 }
             candidates += tracks
         }
 
-        // Rule 8: history is not a pass. It is the record of what autoplay
-        // pushed, and letting it make an artist eligible is what kept feeding
-        // the station its own junk. It is kept here only as a scoring hint for
-        // artists that qualified another way.
+        // Rule 8: history is not a free pass. It lets a familiar artist through
+        // on one radio nomination, but an artist nobody's radio names still
+        // never enters — autoplay's own leftovers cannot re-enter by history.
         val historyConfirmed = input.historyArtists
 
         for (song in candidates) {
@@ -405,13 +402,14 @@ internal object PersonalWavePlanner {
         if (!seenRecordings.add(key)) return "дубль по названию и артисту" to true
         if (artist in input.likedArtists) return null
         val hits = artistHits[artist] ?: 0
-        // A newcomer has to be a neighbour: named by more than one radio, and
-        // not by all of them. An unknown artist that *every* radio pushes is
-        // the platform's own promotion — a chart act — and that is exactly the
-        // "leftover pop" this station kept serving. History alone is a scoring
-        // hint, never a pass: a familiar act still needs a second radio to
-        // vouch for it, so autoplay's own leftovers cannot re-enter by history.
-        if (hits < 2) {
+        // A newcomer has to be a neighbour: named by the radios, not pulled in
+        // by a single search page. With only one or two radios in play a single
+        // nomination is the only evidence there can be, so demanding two would
+        // empty the station; a familiar artist from history needs one radio to
+        // vouch for them. An unknown artist that *every* radio pushes is still
+        // the platform's own promotion and is rejected by the mainstream cap.
+        val requiredHits = if (radiosAsked <= 2) 1 else 2
+        if (hits < requiredHits && !(hits >= 1 && artist in historyConfirmed)) {
             return "артист не из вкуса и не подтверждён нишей ($hits радио)" to true
         }
         if (radiosAsked > 2 && hits * 2 >= radiosAsked) {
