@@ -237,7 +237,7 @@ object SourceRadio {
     }
 
     /** Cached artist rows have a fixed order; keep only those outside the recent window. */
-    private fun freshRelated(rows: List<Song>, limit: Int): List<Song> {
+    internal fun freshRelated(rows: List<Song>, limit: Int): List<Song> {
         val recent = WaveMemory.recentlyServed()
         return rows.asSequence()
             .filterNot {
@@ -257,7 +257,10 @@ object SourceRadio {
         val seenArtists = HashSet<String>().apply {
             normalizedArtistName(seed.artist).takeIf { it.isNotEmpty() }?.let(::add)
         }
-        val extraSeeds = neighbors.asSequence()
+        // Most recently queued rows first: during a refill the tail holds the
+        // wave's newest tracks, while the head is the same opening queue every
+        // time — sampling from the head kept asking the same three artists.
+        val extraSeeds = neighbors.asReversed().asSequence()
             .filter { it.artist.isNotBlank() && it.videoId != seed.videoId }
             .filter { seenArtists.add(normalizedArtistName(it.artist)) }
             .take(3)

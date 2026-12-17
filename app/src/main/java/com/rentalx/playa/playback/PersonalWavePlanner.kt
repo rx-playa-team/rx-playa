@@ -104,6 +104,12 @@ internal object PersonalWavePlanner {
          * of replaying the same tracks.
          */
         val allowRepeats: Boolean = true,
+        /**
+         * Rows an earlier planning pass already picked per artist — an
+         * expansion pass continues rule 10's cap across the combined station
+         * instead of giving one act twice the allowed share.
+         */
+        val artistPriorCounts: Map<String, Int> = emptyMap(),
     )
 
     /**
@@ -298,7 +304,7 @@ internal object PersonalWavePlanner {
             compareByDescending<Pick> { it.fresh }.thenByDescending { it.score },
         )
         val picks = ArrayList<Pick>(input.limit)
-        val perArtist = HashMap<String, Int>()
+        val perArtist = HashMap<String, Int>(input.artistPriorCounts)
         val lastAt = HashMap<String, Int>()
         val taken = HashSet<String>()
         var lastArtist = ""

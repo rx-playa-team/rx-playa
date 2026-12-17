@@ -87,11 +87,35 @@ private const val YOUTUBE_RADIO_BACKOFF_MS = 10 * 60 * 1000L
 private var youTubeRadioRefusedUntilMs = 0L
 
 /**
+ * Short-lived memo for a video's watch queue.
+ *
+ * A wave refill asks the same seed (or the track wave's fixed seed) for its
+ * radio every ten or so played tracks; YouTube's watch queue is static for a
+ * while, and re-asking it only adds the round trip in front of the fresh
+ * rows the recent window still leaves. The recent filter stays at pick time,
+ * so cached rows age out of the window exactly as fresh ones come in.
+ */
+private const val YOUTUBE_RADIO_CACHE_MS = 5 * 60 * 1000L
+private data class CachedRadio(val atMs: Long, val rows: List<Song>)
+private val youTubeRadioCache = java.util.concurrent.ConcurrentHashMap<String, CachedRadio>()
+
+/** Matched YouTube twin of a non-YouTube seed; matching is a search round trip, not a guess. */
+private const val SEED_MATCH_CACHE_MS = 10 * 60 * 1000L
+private const val SEED_MISS_CACHE_MS = 2 * 60 * 1000L
+private data class CachedSeed(val expiresAtMs: Long, val videoId: String?)
+private val seedMatchCache = java.util.concurrent.ConcurrentHashMap<String, CachedSeed>()
+
+/**
  * YouTube's related queue, or nothing — and nothing for the next ten minutes
  * once it has said the network itself is refused.
  */
 private suspend fun youTubeRadio(videoId: String, preferVideo: Boolean): List<Song> {
     if (System.currentTimeMillis() < youTubeRadioRefusedUntilMs) return emptyList()
+    val cacheKey = "$videoId|$preferVideo"
+    val now = System.currentTimeMillis()
+    youTubeRadioCache[cacheKey]?.let { cached ->
+        if (now - cached.atMs < YOUTUBE_RADIO_CACHE_MS) return cached.rows
+    }
     return YtMusicRepository.radio(videoId, preferVideo = preferVideo).getOrElse { failure ->
         val message = failure.message.orEmpty()
         if (message.contains("403") || message.contains("451")) {
@@ -99,7 +123,12 @@ private suspend fun youTubeRadio(videoId: String, preferVideo: Boolean): List<So
             TrackLog.d("Playa", "wave radio: YouTube refused this network, using the sources")
         }
         emptyList()
-    }.filterNot { isUnwantedWaveUpload(it) }
+    }.filterNot { isUnwantedWaveUpload(it) }.also { rows ->
+        if (rows.isNotEmpty()) {
+            if (youTubeRadioCache.size > 32) youTubeRadioCache.clear()
+            youTubeRadioCache[cacheKey] = CachedRadio(now, rows)
+        }
+    }
 }
 
 /** How many tracks the RX Wave station is built from before the queue trims it. */
@@ -271,15 +300,21 @@ internal fun isYouTubeVideoId(id: String): Boolean = YOUTUBE_VIDEO_ID.matches(id
  */
 suspend fun youtubeSeedFor(song: Song): String? {
     if (isYouTubeVideoId(song.videoId)) return song.videoId
+    val cacheKey = "${song.artist.lowercase()}|${song.title.lowercase()}|${song.durationMillis()}"
+    val now = System.currentTimeMillis()
+    seedMatchCache[cacheKey]?.let { cached ->
+        if (now < cached.expiresAtMs) return cached.videoId
+        seedMatchCache.remove(cacheKey, cached)
+    }
     // Asking YouTube to match a seed costs a round trip, and once the network
     // has refused it every one of them waits out its timeout — a station of a
     // dozen seeds then took minutes to start, or never did. While YouTube is
     // refused the sources are the answer, and no seed is matched.
-    if (System.currentTimeMillis() < youTubeRadioRefusedUntilMs) return null
+    if (now < youTubeRadioRefusedUntilMs) return null
     // Bounded: a match that has not answered by now is a match the station
     // cannot wait for. On a blocked network this used to be the five-second
     // timeout in front of every seed before the wave could even begin.
-    return withTimeoutOrNull(SEED_MATCH_TIMEOUT_MS) {
+    val matched = withTimeoutOrNull(SEED_MATCH_TIMEOUT_MS) {
         ExternalPlaylistImporter.match(
             BasicExternalPlaylistTrack(
                 title = song.title,
@@ -290,6 +325,12 @@ suspend fun youtubeSeedFor(song: Song): String? {
             ),
         )?.videoId
     }
+    if (seedMatchCache.size > 64) seedMatchCache.clear()
+    seedMatchCache[cacheKey] = CachedSeed(
+        expiresAtMs = now + if (matched != null) SEED_MATCH_CACHE_MS else SEED_MISS_CACHE_MS,
+        videoId = matched,
+    )
+    return matched
 }
 /** Tags [this] song as belonging to RX Wave while preserving SoundCloud playback routing. */
 internal fun Song.asRxWaveTrack(stationName: String = RX_WAVE_RADIO_NAME): Song {
@@ -615,10 +656,37 @@ suspend fun loadPersonalWave(
         .filterKeys { it.isNotEmpty() }
         .mapValues { (_, tracks) -> tracks.size.toDouble() }
 
+    val dislikedArtists = disliked
+        .groupingBy { normalizedArtistName(it.artist) }
+        .eachCount()
+        .filterValues { count -> count >= DISLIKES_TO_DROP_ARTIST }
+        .keys
+
     // Rule 12: every press asks a different sample of the taste graph.
-    val candidateSongs = (profile.recentLikes.map { it.song } + baseTracks.sortedByDescending { it.score }.map { it.song })
+    val seedCandidates = (profile.recentLikes.map { it.song } + baseTracks.sortedByDescending { it.score }.map { it.song })
         .filter { it.videoId.isNotBlank() && it.title.isNotBlank() && it.artist.isNotBlank() }
+        .filterNot { isUnwantedWaveUpload(it) }
+        .filterNot { normalizedArtistName(it.artist) in dislikedArtists }
         .distinctBy { normalizedArtistName(it.artist) }
+        .toMutableList()
+    if (seedCandidates.size < seedBudget) {
+        // Few likes (or none): let familiar artists from the listening history
+        // seed radios as well, or the station has too few acts to grow from.
+        val known = seedCandidates.mapTo(HashSet()) { normalizedArtistName(it.artist) }
+        profile.tracks.asSequence()
+            .sortedByDescending { it.score }
+            .map { it.song }
+            .filter { it.videoId.isNotBlank() && it.title.isNotBlank() && it.artist.isNotBlank() }
+            .filterNot { isUnwantedWaveUpload(it) }
+            .filter {
+                val artist = normalizedArtistName(it.artist)
+                artist.isNotEmpty() && artist !in dislikedArtists && artist !in known
+            }
+            .distinctBy { normalizedArtistName(it.artist) }
+            .take(seedBudget)
+            .forEach { seedCandidates += it }
+    }
+    val candidateSongs = seedCandidates.distinctBy { normalizedArtistName(it.artist) }
     val seeds = PersonalWavePlanner.rotateSeeds(
         candidates = candidateSongs.map { song ->
             PersonalWavePlanner.SeedCandidate(
@@ -682,11 +750,6 @@ suspend fun loadPersonalWave(
         rotor to fetched
     }
 
-    val dislikedArtists = disliked
-        .groupingBy { normalizedArtistName(it.artist) }
-        .eachCount()
-        .filterValues { count -> count >= DISLIKES_TO_DROP_ARTIST }
-        .keys
     val dislikedRecordings = disliked.mapTo(HashSet()) { PersonalWavePlanner.recordingKey(it) }
     val likedRecordings = liked.mapTo(HashSet()) { PersonalWavePlanner.recordingKey(it.song) }
 
@@ -696,6 +759,7 @@ suspend fun loadPersonalWave(
         videos: Set<String>,
         recordings: Set<PersonalWavePlanner.RecordingKey>,
         count: Int,
+        priorArtistCounts: Map<String, Int> = emptyMap(),
     ) = PersonalWavePlanner.Input(
         seeds = seedSongs.map { PersonalWavePlanner.Seed(it, liked = true) },
         likedRecordings = likedRecordings,
@@ -708,6 +772,7 @@ suspend fun loadPersonalWave(
         recentRecordings = recordings,
         random = random,
         allowRepeats = false,
+        artistPriorCounts = priorArtistCounts,
     )
 
     val firstSeedId = seeds.first().videoId
@@ -766,12 +831,19 @@ suspend fun loadPersonalWave(
         if (neighborGroups.isNotEmpty()) {
             val neighborSongs = neighborGroups.map { it.value.first() }
             val neighborRadios = coroutineScope {
-                val semaphore = Semaphore(WAVE_FETCH_CONCURRENCY)
+                // Neighbours are independent and bounded in count; asking them
+                // all at once keeps the expansion pass to one timeout instead
+                // of two serial waves before the station can open.
+                val semaphore = Semaphore(neighborSongs.size.coerceAtLeast(1))
                 neighborSongs.map { song ->
                     async {
                         semaphore.withPermit {
                             val rows = withTimeoutOrNull(3_500L) {
-                                SourceRadio.related(song, WAVE_RADIO_PER_SOURCE)
+                                val videoId = youtubeSeedFor(song)
+                                val fromYouTube = videoId
+                                    ?.let { youTubeRadio(it, preferVideo = song.isVideo) }
+                                    .orEmpty()
+                                fromYouTube.ifEmpty { SourceRadio.related(song, WAVE_RADIO_PER_SOURCE) }
                             }.orEmpty()
                             song.videoId to rows
                         }
@@ -791,6 +863,7 @@ suspend fun loadPersonalWave(
                     videos = recentVideoIds + pickedIds,
                     recordings = recentRecordings + pickedRecordings,
                     count = limit - pickedSongs.size,
+                    priorArtistCounts = pickedSongs.groupingBy { normalizedArtistName(it.artist) }.eachCount(),
                 ),
                 radio = { seed ->
                     neighborRadios[seed.videoId] ?: rowsFor(seed)
@@ -807,6 +880,7 @@ suspend fun loadPersonalWave(
         // cleanly from gathered radios while keeping dedup, disliked & artist caps intact.
         val allGathered = (personalRotor + prefetchedRadios.values.flatten() + extraGathered)
             .filterNot { isUnwantedWaveUpload(it) }
+            .filterNot { normalizedArtistName(it.artist) in dislikedArtists }
             .filterNot {
                 !ignoreRecent && (
                     it.videoId in recentVideoIds ||

@@ -273,6 +273,29 @@ class PersonalWavePlannerTest {
     }
 
     @Test
+    fun `prior artist counts cap an expansion pass across the combined station`() {
+        val pool = (1..4).map { song("e$it", "Track $it", "Artist $it", 180) }
+        val result = runBlocking {
+            PersonalWavePlanner.plan(
+                input = PersonalWavePlanner.Input(
+                    seeds = listOf(PersonalWavePlanner.Seed(pool.first(), liked = true)),
+                    likedRecordings = emptySet(),
+                    likedArtists = pool.associate { normalizedArtistName(it.artist) to 1.0 },
+                    historyArtists = emptySet(),
+                    dislikedArtists = emptySet(),
+                    dislikedRecordings = emptySet(),
+                    limit = 4,
+                    random = kotlin.random.Random(1),
+                    allowRepeats = false,
+                    artistPriorCounts = mapOf(normalizedArtistName("Artist 1") to 2),
+                ),
+                radio = { pool },
+            )
+        }
+        assertTrue(result.picks.none { it.song.artist == "Artist 1" })
+    }
+
+    @Test
     fun `a second press is not the first station again`() {
         val first = plan()
         val seen = first.picks.mapTo(HashSet()) { it.song.videoId }

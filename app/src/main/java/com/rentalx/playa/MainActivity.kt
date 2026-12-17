@@ -2274,7 +2274,20 @@ private fun PlayaApp(
                     )
                 }.onFailure {
                     if (it is CancellationException) throw it
-                }.getOrDefault(emptyList())
+                }.getOrDefault(emptyList()).ifEmpty {
+                    // The seed's own radio pool is exhausted: continue the
+                    // station from the personal rotor/planner instead of
+                    // giving up or replaying its recent window.
+                    runCatching {
+                        loadAutoplayTracks(
+                            existing = listOf(seed),
+                            seedSong = seed,
+                            limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
+                        ).getOrNull().orEmpty().map { it.asRxWaveTrack(stationName) }
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                    }.getOrDefault(emptyList())
+                }
                 if (waveTracks.isEmpty()) {
                     if (request == playRequestGeneration) {
                         Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
