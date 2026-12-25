@@ -6,16 +6,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -47,14 +42,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -87,16 +85,16 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 /** Height of the RX Wave capsule on the phone feed. */
-internal val RX_HERO_HEIGHT = 116.dp
+internal val RX_HERO_HEIGHT = 120.dp
 
 /** Same capsule silhouette as the floating bottom dock. */
 private val RX_HERO_SHAPE = RoundedCornerShape(percent = 50)
 private val RX_BADGE_SHAPE = RoundedCornerShape(50)
 
 /**
- * The RX Wave capsule: a dock-shaped pill with a pure accent-coloured glass
- * background (no outline and no blurred halo), the circular sleeve, the
- * station badge and the accent play/pause control.
+ * The RX Wave capsule: a dock-shaped pill whose perimeter softly blurs into
+ * the page, a soft-edged sleeve, the station badge and the accent play/pause
+ * control. No outlines, rings or extra decorations.
  */
 @Composable
 internal fun RxWaveHero(
@@ -146,8 +144,6 @@ internal fun RxWaveHero(
     val buttonColor = if (neon.luminance() < 0.30f) lerp(neon, Color.White, 0.38f) else neon
     val buttonInk = if (buttonColor.luminance() > 0.55f) Color(0xFF0B1220) else Color.White
 
-    // Plain accent-coloured plate: the accent itself paints the capsule,
-    // strongest at the top and sinking into the dock surface at the bottom.
     val dockBase = if (dark) {
         lerp(scheme.surface, Color.Black, 0.22f)
     } else {
@@ -191,180 +187,158 @@ internal fun RxWaveHero(
             .fillMaxWidth()
             .height(RX_HERO_HEIGHT),
     ) {
+        // The plate itself is painted on its own layer and blurred, so its
+        // whole perimeter feathers into the page instead of ending in a hard
+        // cut. The content row above stays sharp.
         Box(
+            Modifier
+                .matchParentSize()
+                .padding(horizontal = 2.dp, vertical = 8.dp)
+                .blur(14.dp, BlurredEdgeTreatment.Unbounded)
+                .background(
+                    Brush.verticalGradient(listOf(capsuleTop, capsuleMid, capsuleBottom)),
+                    RX_HERO_SHAPE,
+                ),
+        )
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(vertical = 2.dp)
-                .clip(RX_HERO_SHAPE)
-                .background(Brush.verticalGradient(listOf(capsuleTop, capsuleMid, capsuleBottom))),
+                .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            WaveArtwork(
+                artworkUrl = artworkUrl,
+                accent = neon,
+                playing = playing,
+                size = 60.dp,
+            )
+
+            Spacer(Modifier.width(15.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
             ) {
-                WaveArtwork(
-                    artworkUrl = artworkUrl,
-                    accent = neon,
-                    base = dockBase,
-                    playing = playing,
-                    reduceMotion = reduceMotion,
-                    phase = { phase.floatValue },
-                    beat = { beat.floatValue },
-                    size = 60.dp,
-                )
-
-                Spacer(Modifier.width(14.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
+                Row(
+                    modifier = Modifier
+                        .clip(RX_BADGE_SHAPE)
+                        .background(neon.copy(alpha = if (dark) 0.18f else 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RX_BADGE_SHAPE)
-                            .background(neon.copy(alpha = if (dark) 0.18f else 0.14f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TinyEqualizer(
-                            playing = playing,
-                            reduceMotion = reduceMotion,
-                            phase = { phase.floatValue },
-                            beat = { beat.floatValue },
-                            color = neon,
-                            modifier = Modifier.size(width = 15.dp, height = 10.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = label.uppercase(Locale.ROOT),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.W800,
-                                fontSize = 9.5.sp,
-                                letterSpacing = 1.55.sp,
-                            ),
-                            color = neon,
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(Modifier.height(5.dp))
+                    TinyEqualizer(
+                        playing = playing,
+                        reduceMotion = reduceMotion,
+                        phase = { phase.floatValue },
+                        beat = { beat.floatValue },
+                        color = neon,
+                        modifier = Modifier.size(width = 15.dp, height = 10.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge.copy(
+                        text = label.uppercase(Locale.ROOT),
+                        style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.W800,
-                            fontSize = 26.sp,
-                            lineHeight = 29.sp,
-                            letterSpacing = (-0.55).sp,
+                            fontSize = 9.5.sp,
+                            letterSpacing = 1.55.sp,
                         ),
-                        color = ink,
+                        color = neon,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.W800,
+                        fontSize = 26.sp,
+                        lineHeight = 29.sp,
+                        letterSpacing = (-0.55).sp,
+                    ),
+                    color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                        ),
+                        color = ink.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!subtitle.isNullOrBlank()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 12.sp,
-                                lineHeight = 15.sp,
-                            ),
-                            color = ink.copy(alpha = 0.72f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
-
-                Spacer(Modifier.width(8.dp))
-
-                WavePlayButton(
-                    playing = playing,
-                    label = primaryLabel,
-                    accent = buttonColor,
-                    iconTint = buttonInk,
-                    reduceMotion = reduceMotion,
-                    size = 60.dp,
-                    iconSize = 26.dp,
-                    onClick = primaryAction,
-                )
             }
+
+            Spacer(Modifier.width(8.dp))
+
+            WavePlayButton(
+                playing = playing,
+                label = primaryLabel,
+                accent = buttonColor,
+                iconTint = buttonInk,
+                reduceMotion = reduceMotion,
+                size = 60.dp,
+                iconSize = 26.dp,
+                onClick = primaryAction,
+            )
         }
     }
 }
 
-/** Circular sleeve with an accent rim and a small live equalizer badge. */
+/**
+ * The sleeve with a feathered circular edge: the image stays crisp in the
+ * middle and dissolves into the capsule near its rim, like the blurred plate
+ * behind it.
+ */
 @Composable
 private fun WaveArtwork(
     artworkUrl: String?,
     accent: Color,
-    base: Color,
     playing: Boolean,
-    reduceMotion: Boolean,
-    phase: () -> Float,
-    beat: () -> Float,
     size: Dp,
 ) {
     val source = artworkUrl?.artworkAt(HEADER_ART_PX)
     Box(
-        modifier = Modifier.size(size),
+        modifier = Modifier
+            .size(size)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Black,
+                            0.68f to Color.Black,
+                            0.82f to Color.Black.copy(alpha = 0.78f),
+                            0.93f to Color.Black.copy(alpha = 0.30f),
+                            1.00f to Color.Transparent,
+                        ),
+                        center = this.center,
+                        radius = this.size.minDimension / 2f,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(base),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (!source.isNullOrBlank()) {
-                AsyncImage(
-                    model = source,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = accent.copy(alpha = 0.85f),
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-        }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .border(
-                    1.3.dp,
-                    Brush.sweepGradient(
-                        listOf(
-                            accent.copy(alpha = if (playing) 0.95f else 0.70f),
-                            Color.White.copy(alpha = 0.34f),
-                            accent.copy(alpha = 0.48f),
-                            accent.copy(alpha = if (playing) 0.95f else 0.70f),
-                        ),
-                    ),
-                    CircleShape,
-                ),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(base)
-                .border(0.8.dp, accent.copy(alpha = 0.72f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            TinyEqualizer(
-                playing = playing,
-                reduceMotion = reduceMotion,
-                phase = phase,
-                beat = beat,
-                color = accent,
-                modifier = Modifier.size(width = 10.dp, height = 8.dp),
+        if (!source.isNullOrBlank()) {
+            AsyncImage(
+                model = source,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                tint = accent.copy(alpha = if (playing) 0.90f else 0.72f),
+                modifier = Modifier.size(28.dp),
             )
         }
     }
@@ -411,8 +385,9 @@ private fun TinyEqualizer(
 }
 
 /**
- * The capsule's play/pause control: a springy press, pulsing rings while the
- * station plays and a scale/fade morph between the two glyphs.
+ * Play/pause control with the same soft-edged treatment: the accent disc is
+ * blurred at its rim, the glyph above it stays sharp. Only the press spring
+ * and the play/pause glyph swap remain.
  */
 @Composable
 private fun WavePlayButton(
@@ -428,31 +403,30 @@ private fun WavePlayButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 900f),
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 900f),
         label = "waveButtonPress",
     )
 
     Box(contentAlignment = Alignment.Center) {
-        if (playing && !reduceMotion) {
-            WavePlayRings(accent = accent, buttonSize = size)
-        }
-        // A whisper of accent around the button, so its edge melts into the
-        // capsule instead of glaring as a hard bright disc.
         Box(
             modifier = Modifier
-                .size(size * 1.28f)
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accent.copy(alpha = 0.16f),
-                                accent.copy(alpha = 0.05f),
-                                Color.Transparent,
-                            ),
+                .size(size)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .blur(6.dp, BlurredEdgeTreatment.Unbounded)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            lerp(accent, Color.White, 0.14f),
+                            accent,
+                            lerp(accent, Color.Black, 0.10f),
                         ),
-                    )
-                },
+                    ),
+                    CircleShape,
+                ),
         )
         Box(
             modifier = Modifier
@@ -472,25 +446,6 @@ private fun WavePlayButton(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            // Soft-feathered accent disc: solid in the middle and fading out
-            // at the rim (no crisp outline), while the glyph stays sharp.
-            Canvas(Modifier.matchParentSize()) {
-                val radius = this.size.minDimension / 2f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to accent,
-                            0.58f to accent,
-                            0.78f to accent.copy(alpha = 0.94f),
-                            0.92f to accent.copy(alpha = 0.52f),
-                            1.00f to Color.Transparent,
-                        ),
-                        center = center,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                )
-            }
             if (reduceMotion) {
                 Icon(
                     imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -520,34 +475,4 @@ private fun WavePlayButton(
             }
         }
     }
-}
-
-@Composable
-private fun WavePlayRings(
-    accent: Color,
-    buttonSize: Dp,
-) {
-    val ring = rememberInfiniteTransition(label = "waveButtonRing")
-    val ringPhase = ring.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing)),
-        label = "waveButtonRingPhase",
-    )
-    Box(
-        Modifier
-            .size(buttonSize * 1.58f)
-            .drawBehind {
-                val phase = ringPhase.value
-                repeat(2) { index ->
-                    val p = (phase + index * 0.5f) % 1f
-                    val radius = buttonSize.toPx() / 2f * (1.04f + 0.38f * p)
-                    drawCircle(
-                        color = accent.copy(alpha = (1f - p) * 0.22f),
-                        radius = radius,
-                        style = Stroke(width = 1.6.dp.toPx()),
-                    )
-                }
-            },
-    )
 }

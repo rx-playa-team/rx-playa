@@ -2526,60 +2526,25 @@ private fun PlayaApp(
                     return@launch
                 }
             } else {
-                // Race one quick rotor page against a bounded first planner pass:
-                // whichever yields recommendations wins. A liked track is never
-                // used as a stand-in seed — it made every press open on the same
-                // liked song before the real wave arrived behind it.
+                // Taste-graph planner only. Yandex's personal rotor used to run
+                // in a race here and win on speed, but its eclectic My Wave
+                // poured unrelated Russian pop/rap into RX Wave — the station
+                // is supposed to follow the listener's likes instead.
                 val station = withTimeoutOrNull(PERSONAL_WAVE_START_TIMEOUT_MS) {
-                    coroutineScope {
-                        val quickDeferred = async {
-                            runCatching {
-                                withTimeoutOrNull(QUICK_WAVE_TIMEOUT_MS) {
-                                    SourceRadio.yandexPersonalWave(QUICK_WAVE_TRACKS, maxPages = 1)
-                                }
-                            }.onFailure {
-                                if (it is CancellationException) throw it
-                            }.getOrNull().orEmpty()
-                                .filterNot { it.videoId in inQueue }
-                                .filterNot { isUnwantedWaveUpload(it) }
-                                .filterNot { TrackRatingStore.isDisliked(it, disliked) }
-                                .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
-                                .distinctBy { PersonalWavePlanner.recordingKey(it) }
-                                .filterNot {
-                                    it.videoId in recentServed.videoIds ||
-                                        PersonalWavePlanner.recordingKey(it) in recentServed.recordings
-                                }
-                                .map { it.asRxWaveTrack() }
-                        }
-                        val planDeferred = async {
-                            runCatching {
-                                loadPersonalWave(
-                                    profile = effectiveProfile,
-                                    disliked = disliked,
-                                    exclude = player.queue,
-                                    limit = PERSONAL_WAVE_START_TRACKS,
-                                    seedBudget = PERSONAL_WAVE_START_SEEDS,
-                                    expandNeighbors = false,
-                                    usePersonalRotor = false,
-                                )
-                            }.onFailure {
-                                if (it is CancellationException) throw it
-                            }.getOrNull()?.getOrNull().orEmpty()
-                                .map { it.asRxWaveTrack() }
-                        }
-                        val first = select<Pair<Int, List<Song>>> {
-                            quickDeferred.onAwait { 0 to it }
-                            planDeferred.onAwait { 1 to it }
-                        }
-                        val winner = when {
-                            first.second.isNotEmpty() -> first.second
-                            first.first == 0 -> planDeferred.await()
-                            else -> quickDeferred.await()
-                        }
-                        quickDeferred.cancel()
-                        planDeferred.cancel()
-                        winner
-                    }
+                    runCatching {
+                        loadPersonalWave(
+                            profile = effectiveProfile,
+                            disliked = disliked,
+                            exclude = player.queue,
+                            limit = PERSONAL_WAVE_START_TRACKS,
+                            seedBudget = PERSONAL_WAVE_START_SEEDS,
+                            expandNeighbors = false,
+                            usePersonalRotor = false,
+                        )
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                    }.getOrNull()?.getOrNull().orEmpty()
+                        .map { it.asRxWaveTrack() }
                 }.orEmpty()
                 if (request != playRequestGeneration) return@launch
                 if (station.isNotEmpty()) {

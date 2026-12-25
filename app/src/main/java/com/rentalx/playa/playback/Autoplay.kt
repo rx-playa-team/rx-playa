@@ -530,54 +530,39 @@ private suspend fun loadWaveAutoplayBatch(
     }
 
     if (picked.size < limit) {
-        val remaining = limit - picked.size
-        val yandexBatch = runCatching {
-            withTimeoutOrNull(WAVE_SEED_TIMEOUT_MS) {
-                SourceRadio.yandexPersonalWave(remaining)
-            }.orEmpty()
+        // Personal RX Wave comes only from the listener's taste graph: radios
+        // of liked artists (including Yandex's recording-level similar lists)
+        // filtered through PersonalWavePlanner. The raw Yandex My Wave rotor is
+        // deliberately not asked — its eclectic seasonal pop/rap leaked into
+        // RX Wave and made it sound like a different station.
+        var planned = if (!tasteProfile.isEmpty) {
+            loadPersonalWave(
+                profile = tasteProfile,
+                disliked = disliked,
+                exclude = existing + picked,
+                limit = limit - picked.size,
+                seedBudget = WAVE_REFILL_SEEDS,
+                usePersonalRotor = false,
+            ).getOrNull().orEmpty()
+        } else {
+            emptyList()
         }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrDefault(emptyList())
-        val filteredYandex = filterWaveCandidates(
-            candidates = yandexBatch,
-            existing = existing + picked,
-            disliked = disliked,
-            liked = liked,
-            recentServed = recentServed,
-            limit = remaining,
-        )
-        accept(filteredYandex)
-        // Yandex "My Wave" unavailable or thin: continue seamlessly from the
-        // taste graph across multiple seeds instead of collapsing into a single
-        // artist or replaying the recent window.
-        if (filteredYandex.size < (remaining / 2).coerceAtLeast(3) && picked.size < limit) {
-            var planned = if (!tasteProfile.isEmpty) {
-                loadPersonalWave(
-                    profile = tasteProfile,
-                    disliked = disliked,
-                    exclude = existing + picked,
-                    limit = limit - picked.size,
-                    seedBudget = WAVE_REFILL_SEEDS,
-                ).getOrNull().orEmpty()
-            } else {
-                emptyList()
-            }
-            var relaxed = false
-            if (planned.isEmpty() && !tasteProfile.isEmpty) {
-                // A dry fresh pool must still produce a station: replay what the
-                // recent window hid instead of handing back an empty wave.
-                planned = loadPersonalWave(
-                    profile = tasteProfile,
-                    disliked = disliked,
-                    exclude = existing + picked,
-                    limit = limit - picked.size,
-                    seedBudget = WAVE_REFILL_SEEDS,
-                    ignoreRecent = true,
-                ).getOrNull().orEmpty()
-                relaxed = planned.isNotEmpty()
-            }
-            accept(planned, allowRecent = relaxed)
+        var relaxed = false
+        if (planned.isEmpty() && !tasteProfile.isEmpty) {
+            // A dry fresh pool must still produce a station: replay what the
+            // recent window hid instead of handing back an empty wave.
+            planned = loadPersonalWave(
+                profile = tasteProfile,
+                disliked = disliked,
+                exclude = existing + picked,
+                limit = limit - picked.size,
+                seedBudget = WAVE_REFILL_SEEDS,
+                ignoreRecent = true,
+                usePersonalRotor = false,
+            ).getOrNull().orEmpty()
+            relaxed = planned.isNotEmpty()
         }
+        accept(planned, allowRecent = relaxed)
     }
 
     if (picked.isEmpty()) {
@@ -815,8 +800,8 @@ suspend fun loadPersonalWave(
     seedBudget: Int = MAX_PERSONAL_WAVE_SEEDS,
     /** Whether this build may spend an extra network round on neighbour artists. */
     expandNeighbors: Boolean = true,
-    /** False when the caller already fetched the personal rotor page itself. */
-    usePersonalRotor: Boolean = true,
+    /** Raw Yandex My Wave is off by default: it leaked unrelated pop into RX Wave. */
+    usePersonalRotor: Boolean = false,
 ): Result<List<Song>> {
     val liked = profile.tracks.filter { it.liked && it.song.videoId.isNotBlank() }
     val deviceLiked = TrackRatingStore.likedSongs().filter { it.videoId.isNotBlank() }
@@ -914,26 +899,39 @@ suspend fun loadPersonalWave(
                 semaphore.withPermit {
                     val rows = runCatching {
                         withTimeoutOrNull(WAVE_SEED_TIMEOUT_MS) {
-                            coroutineScope {
-                                val sources = async {
-                                    SourceRadio.related(
-                                        seed,
-                                        WAVE_RADIO_PER_SOURCE,
-                                        timeoutMs = WAVE_SEED_SOURCE_TIMEOUT_MS,
-                                    )
-                                }
-                                val fromYouTube = withTimeoutOrNull(WAVE_SEED_YOUTUBE_TIMEOUT_MS) {
-                                    val videoId = youtubeSeedFor(seed)
-                                    videoId?.let { youTubeRadio(it, preferVideo = seed.isVideo) }.orEmpty()
-                                }.orEmpty()
-                                // Run sources alongside YouTube: when YouTube is
-                                // black-holed its call used to consume the whole
-                                // seed budget before a source was ever asked.
-                                if (fromYouTube.isNotEmpty()) {
-                                    sources.cancel()
-                                    fromYouTube
-                                } else {
-                                    sources.await()
+                            // Yandex's recording-level similar list first: it is
+                            // the closest thing to "more like this liked track"
+                            // and keeps a phonk seed's RX Wave in phonk instead
+                            // of the account's broad My Wave.
+                            val fromSimilar = runCatching {
+                                SourceRadio.yandexTrackWave(seed, WAVE_RADIO_PER_SOURCE)
+                            }.onFailure {
+                                if (it is CancellationException) throw it
+                            }.getOrDefault(emptyList())
+                            if (fromSimilar.isNotEmpty()) {
+                                fromSimilar
+                            } else {
+                                coroutineScope {
+                                    val sources = async {
+                                        SourceRadio.related(
+                                            seed,
+                                            WAVE_RADIO_PER_SOURCE,
+                                            timeoutMs = WAVE_SEED_SOURCE_TIMEOUT_MS,
+                                        )
+                                    }
+                                    val fromYouTube = withTimeoutOrNull(WAVE_SEED_YOUTUBE_TIMEOUT_MS) {
+                                        val videoId = youtubeSeedFor(seed)
+                                        videoId?.let { youTubeRadio(it, preferVideo = seed.isVideo) }.orEmpty()
+                                    }.orEmpty()
+                                    // Run sources alongside YouTube: when YouTube is
+                                    // black-holed its call used to consume the whole
+                                    // seed budget before a source was ever asked.
+                                    if (fromYouTube.isNotEmpty()) {
+                                        sources.cancel()
+                                        fromYouTube
+                                    } else {
+                                        sources.await()
+                                    }
                                 }
                             }
                         }.orEmpty()
