@@ -55,7 +55,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.rentalx.playa.R
 import com.rentalx.playa.data.NerdStats
-import com.rentalx.playa.data.discord.DiscordPresenceCoordinator
 import com.rentalx.playa.data.discord.DiscordRPC
 import com.rentalx.playa.data.discord.SuperProperties
 import com.rentalx.playa.data.discord.discordAudioQualityLine
@@ -165,7 +164,6 @@ fun DiscordScreen(
     modifier: Modifier = Modifier,
 ) {
     val token by AppSettings.discordToken.collectAsStateWithLifecycle()
-    val localMode by DiscordPresenceCoordinator.usingLocalApp.collectAsStateWithLifecycle()
     val username by AppSettings.discordUsername.collectAsStateWithLifecycle()
     val name by AppSettings.discordName.collectAsStateWithLifecycle()
     val avatar by AppSettings.discordAvatar.collectAsStateWithLifecycle()
@@ -183,15 +181,14 @@ fun DiscordScreen(
     val infoDismissed by AppSettings.discordInfoDismissed.collectAsStateWithLifecycle()
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
 
-    val connected = localMode || token.isNotEmpty()
+    val connected = token.isNotEmpty()
     val discordIcon = ImageVector.vectorResource(R.drawable.ic_discord)
 
     // Refreshes the cached profile whenever the connected account changes. A
     // failure is left to stand rather than clearing the cache: the usual reason
     // for one is being offline, and blanking the name every time the phone loses
     // signal would read as having been signed out.
-    LaunchedEffect(token, localMode) {
-        if (localMode) return@LaunchedEffect
+    LaunchedEffect(token) {
         if (token.isEmpty()) {
             AppSettings.setDiscordAccount("", "", null)
             return@LaunchedEffect
@@ -238,7 +235,7 @@ fun DiscordScreen(
             }
         }
 
-        AnimatedVisibility(visible = !infoDismissed && !localMode) {
+        AnimatedVisibility(visible = !infoDismissed) {
             NoticeCard(
                 text = stringResource(R.string.discord_token_warning),
                 onDismiss = { AppSettings.setDiscordInfoDismissed(true) },
@@ -374,7 +371,7 @@ fun DiscordScreen(
             )
         }
 
-        if (connected && !localMode) {
+        if (connected) {
             SettingsGroup {
                 DestructiveRow(
                     label = stringResource(R.string.disconnect),
