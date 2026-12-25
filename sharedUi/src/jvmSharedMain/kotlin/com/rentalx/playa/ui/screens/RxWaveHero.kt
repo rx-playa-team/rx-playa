@@ -212,7 +212,7 @@ internal fun RxWaveHero(
                     reduceMotion = reduceMotion,
                     phase = { phase.floatValue },
                     beat = { beat.floatValue },
-                    size = 64.dp,
+                    size = 60.dp,
                 )
 
                 Spacer(Modifier.width(14.dp))
@@ -284,7 +284,7 @@ internal fun RxWaveHero(
                     accent = buttonColor,
                     iconTint = buttonInk,
                     reduceMotion = reduceMotion,
-                    size = 56.dp,
+                    size = 60.dp,
                     iconSize = 26.dp,
                     onClick = primaryAction,
                 )
@@ -437,6 +437,23 @@ private fun WavePlayButton(
         if (playing && !reduceMotion) {
             WavePlayRings(accent = accent, buttonSize = size)
         }
+        // A whisper of accent around the button, so its edge melts into the
+        // capsule instead of glaring as a hard bright disc.
+        Box(
+            modifier = Modifier
+                .size(size * 1.28f)
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.16f),
+                                accent.copy(alpha = 0.05f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    )
+                },
+        )
         Box(
             modifier = Modifier
                 .size(size)
@@ -444,16 +461,6 @@ private fun WavePlayButton(
                     scaleX = pressScale
                     scaleY = pressScale
                 }
-                .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            lerp(accent, Color.White, 0.22f),
-                            accent,
-                            lerp(accent, Color.Black, 0.14f),
-                        ),
-                    ),
-                )
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
@@ -465,6 +472,25 @@ private fun WavePlayButton(
                 },
             contentAlignment = Alignment.Center,
         ) {
+            // Soft-feathered accent disc: solid in the middle and fading out
+            // at the rim (no crisp outline), while the glyph stays sharp.
+            Canvas(Modifier.matchParentSize()) {
+                val radius = this.size.minDimension / 2f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to accent,
+                            0.58f to accent,
+                            0.78f to accent.copy(alpha = 0.94f),
+                            0.92f to accent.copy(alpha = 0.52f),
+                            1.00f to Color.Transparent,
+                        ),
+                        center = center,
+                        radius = radius,
+                    ),
+                    radius = radius,
+                )
+            }
             if (reduceMotion) {
                 Icon(
                     imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -517,7 +543,7 @@ private fun WavePlayRings(
                     val p = (phase + index * 0.5f) % 1f
                     val radius = buttonSize.toPx() / 2f * (1.04f + 0.38f * p)
                     drawCircle(
-                        color = accent.copy(alpha = (1f - p) * 0.32f),
+                        color = accent.copy(alpha = (1f - p) * 0.22f),
                         radius = radius,
                         style = Stroke(width = 1.6.dp.toPx()),
                     )

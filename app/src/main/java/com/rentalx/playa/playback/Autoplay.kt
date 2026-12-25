@@ -376,7 +376,8 @@ suspend fun loadAutoplayTracks(
     seedSong: Song,
     limit: Int = MAX_QUEUED_AUTOPLAY,
 ): Result<List<Song>> {
-    if (seedSong.isRxWaveTrack()) {
+    val trackWave = trackWaveModeFor(seedSong, existing)
+    if (seedSong.isRxWaveTrack() || trackWave != null) {
         return loadWaveAutoplayBatch(existing, seedSong, limit)
     }
     val seed = youtubeSeedFor(seedSong)
@@ -425,12 +426,52 @@ suspend fun loadAutoplayTracks(
     })
 }
 
+/**
+ * Which track-seeded station this batch belongs to, if any.
+ *
+ * [WaveSession.mode] is in memory only and resets to Personal on process death,
+ * while a restored queue still carries `RX Wave · <seed>` on its rows. Without
+ * recovering the seed from the queue, AutoPlay's first top-up after a restart
+ * treated a track station as a personal one and poured Yandex My Wave pop/rap
+ * into a phonk queue.
+ */
+private fun trackWaveModeFor(seedSong: Song, existing: List<Song>): WaveSession.Mode.Track? {
+    val session = WaveSession.mode as? WaveSession.Mode.Track
+    if (session != null && (
+            seedSong.videoId == session.seed.videoId ||
+                seedSong.radioName == session.stationName ||
+                existing.any { it.radioName == session.stationName }
+            )
+    ) return session
+    val stationName = sequenceOf(seedSong.radioName)
+        .plus(existing.asSequence().map { it.radioName })
+        .filterNotNull()
+        .firstOrNull { it.startsWith("$RX_WAVE_RADIO_NAME · ") }
+        ?: return null
+    val seedTitle = stationName.removePrefix("$RX_WAVE_RADIO_NAME · ")
+    val seed = sequenceOf(seedSong)
+        .plus(existing.asSequence())
+        .firstOrNull { it.title.equals(seedTitle, ignoreCase = true) && !it.isRxWaveTrack() }
+        ?: sequenceOf(seedSong).plus(existing.asSequence())
+            .firstOrNull { it.title.equals(seedTitle, ignoreCase = true) }
+        ?: return null
+    WaveSession.setTrack(seed, stationName)
+    return WaveSession.Mode.Track(seed, stationName)
+}
+
 private suspend fun loadWaveAutoplayBatch(
     existing: List<Song>,
     seedSong: Song,
     limit: Int,
 ): Result<List<Song>> {
-    val activeMode = WaveSession.mode
+    val inferredTrackMode = trackWaveModeFor(seedSong, existing)
+    val activeMode: WaveSession.Mode = when {
+        inferredTrackMode != null -> inferredTrackMode
+        // A personal RX Wave row must never inherit a stale track-seeded mode
+        // left in memory from an earlier station.
+        seedSong.isRxWaveTrack() -> WaveSession.Mode.Personal
+        else -> WaveSession.mode
+    }
     val stationName = when (activeMode) {
         is WaveSession.Mode.Track -> activeMode.stationName
         WaveSession.Mode.Personal -> seedSong.radioName ?: RX_WAVE_RADIO_NAME

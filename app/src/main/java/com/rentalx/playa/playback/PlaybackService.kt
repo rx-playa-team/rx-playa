@@ -1906,6 +1906,7 @@ class PlaybackService : MediaLibraryService() {
         }
         if (restored) {
             reconcilePersistedDislikes()
+            restoreWaveStation(exoPlayer)
             publishWidgetState()
         } else {
             MediaWidgetSnapshot.save(this, MediaWidgetSnapshot.EMPTY)
@@ -3246,7 +3247,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val current = exoPlayer.currentMediaItem?.toSong() ?: return
-        val isWave = current.isRxWaveTrack()
+        val isWave = isTrackWaveCurrent(current)
         if (!isWave && boundedContextWindow != null && !boundedAutoplayEligible(exoPlayer)) {
             return
         }
@@ -3295,7 +3296,7 @@ class PlaybackService : MediaLibraryService() {
                 val activeParty = ListenTogether.state.value
                 val activeRepeatAll = activePlayer.repeatMode == Player.REPEAT_MODE_ALL
                 val activeCurrent = activePlayer.currentMediaItem?.toSong()
-                val activeWave = activeCurrent?.isRxWaveTrack() == true
+                val activeWave = isTrackWaveCurrent(activeCurrent)
                 if ((!activeWave && !autoplayEnabled(activeParty)) ||
                     activeRepeatAll ||
                     activeCurrent?.videoId != current.videoId ||
@@ -3329,7 +3330,7 @@ class PlaybackService : MediaLibraryService() {
                 val latestPlayer = player ?: return@launch
                 val latestParty = ListenTogether.state.value
                 val latestCurrent = latestPlayer.currentMediaItem?.toSong()
-                val latestWave = latestCurrent?.isRxWaveTrack() == true
+                val latestWave = isTrackWaveCurrent(latestCurrent)
                 if ((!latestWave && !autoplayEnabled(latestParty)) ||
                     latestPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
                     latestCurrent?.videoId != current.videoId ||
@@ -6479,6 +6480,42 @@ class PlaybackService : MediaLibraryService() {
             index = player.currentMediaItemIndex - persistedQueueStart,
             positionMs = player.currentPosition,
         )
+    }
+
+    /**
+     * Reconnects a restored track-seeded RX Wave to its seed, and drops the
+     * upcoming rows saved by older builds. A process restart reset WaveSession
+     * to Personal, so AutoPlay could top the old track queue up from Yandex My
+     * Wave and inject unrelated pop/rap next to a phonk seed. The seed and the
+     * playing row stay; AutoPlay rebuilds the tail from the seed's similar
+     * graph immediately after restore.
+     */
+    private fun restoreWaveStation(player: ExoPlayer) {
+        if (player.mediaItemCount == 0) return
+        val songs = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toSong() }
+        val stationName = songs.firstNotNullOfOrNull { song ->
+            song.radioName?.takeIf { it.startsWith("$RX_WAVE_RADIO_NAME · ") }
+        } ?: return
+        val seedTitle = stationName.removePrefix("$RX_WAVE_RADIO_NAME · ")
+        val seedIndex = songs.indexOfFirst { it.title.equals(seedTitle, ignoreCase = true) }
+        val seed = songs.getOrNull(seedIndex) ?: return
+        WaveSession.setTrack(seed, stationName)
+        val currentIndex = player.currentMediaItemIndex
+        val stale = (0 until songs.size).filter { index ->
+            index != currentIndex && index != seedIndex &&
+                songs[index].isRxWaveTrack() && songs[index].radioName == stationName
+        }
+        if (stale.isEmpty()) return
+        for (index in stale.sortedDescending()) player.removeMediaItem(index)
+        runCatching { saveQueueSnapshotImmediately(player) }
+    }
+
+    /** Whether [song] is the playing row of the active track-seeded RX Wave. */
+    private fun isTrackWaveCurrent(song: Song?): Boolean {
+        if (song == null) return false
+        if (song.isRxWaveTrack()) return true
+        val mode = WaveSession.mode as? WaveSession.Mode.Track ?: return false
+        return song.videoId == mode.seed.videoId || song.radioName == mode.stationName
     }
 
     /** Restore the bounded queue without preparing or resolving a stream. */
