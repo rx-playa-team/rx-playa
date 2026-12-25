@@ -200,36 +200,25 @@ object SourceRadio {
             if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
         }
         val api = YandexMusicApi()
-        val rows = coroutineScope {
-            val similarDeferred = async {
-                withTimeoutOrNull(TRACK_SIMILAR_TIMEOUT_MS) {
-                    runCatching { api.similarTracks(token, trackId) }
-                        .onFailure {
-                            if (it is CancellationException) throw it
-                            TrackLog.d("Playa", "track wave: Yandex similar failed: ${it.message}")
-                        }
-                        .getOrDefault(emptyList())
-                }.orEmpty()
-            }
-            val stationDeferred = async {
-                withTimeoutOrNull(TRACK_SIMILAR_TIMEOUT_MS) {
-                    runCatching { api.waveTracks(token, station = "track:$trackId") }
-                        .onFailure {
-                            if (it is CancellationException) throw it
-                            TrackLog.d("Playa", "track wave: Yandex track station failed: ${it.message}")
-                        }
-                        .getOrNull()?.tracks.orEmpty()
-                }.orEmpty()
-            }
-            val similar = similarDeferred.await()
-            val station = stationDeferred.await()
-            (similar + station).map { it.toSourceSong(configId) }
-        }
+        // Recording-level similarity only. The rotor's `track:<id>` station is
+        // deliberately not asked: for a niche track Yandex can answer with the
+        // account's personal wave instead, pouring unrelated pop/rap into a
+        // phonk track station. `similarTracks` follows the actual recording
+        // graph and returned clean phonk rows for ANIMESTAR.
+        val rows = withTimeoutOrNull(TRACK_SIMILAR_TIMEOUT_MS) {
+            runCatching { api.similarTracks(token, trackId) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    TrackLog.d("Playa", "track wave: Yandex similar failed: ${it.message}")
+                }
+                .getOrDefault(emptyList())
+        }.orEmpty()
+            .map { it.toSourceSong(configId) }
             .filterNot { isUnwantedWaveUpload(it) }
             .filterNot { RecordingIdentity.sameRecording(seed, it) }
             .let(RecordingIdentity::distinctSongs)
             .take(fetchLimit)
-        TrackLog.d("Playa", "track wave: Yandex similar/station → ${rows.size} tracks")
+        TrackLog.d("Playa", "track wave: Yandex similar → ${rows.size} tracks")
         if (rows.isNotEmpty()) {
             if (cache.size > 32) cache.clear()
             cache[cacheKey] = now to rows

@@ -13,7 +13,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,14 +49,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -88,21 +84,19 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.pow
 import kotlin.math.sin
 
 /** Height of the RX Wave capsule on the phone feed. */
-internal val RX_HERO_HEIGHT = 120.dp
+internal val RX_HERO_HEIGHT = 116.dp
 
 /** Same capsule silhouette as the floating bottom dock. */
 private val RX_HERO_SHAPE = RoundedCornerShape(percent = 50)
 private val RX_BADGE_SHAPE = RoundedCornerShape(50)
 
 /**
- * The RX Wave capsule, built like the floating bottom dock: a deep glass pill
- * with a light-catching rim, a circular sleeve with a live badge, a small
- * station badge and the accent-coloured play/pause control on the right.
- * A quiet wave runs along the bottom of the glass while the wave plays.
+ * The RX Wave capsule: a dock-shaped pill with a pure accent-coloured glass
+ * background (no outline and no blurred halo), the circular sleeve, the
+ * station badge and the accent play/pause control.
  */
 @Composable
 internal fun RxWaveHero(
@@ -152,23 +146,20 @@ internal fun RxWaveHero(
     val buttonColor = if (neon.luminance() < 0.30f) lerp(neon, Color.White, 0.38f) else neon
     val buttonInk = if (buttonColor.luminance() > 0.55f) Color(0xFF0B1220) else Color.White
 
-    // Frosted dock plate: a surface with a lift at the top, a soft accent
-    // reflection and a darker lower lip, finished with a hairline rim.
+    // Plain accent-coloured plate: the accent itself paints the capsule,
+    // strongest at the top and sinking into the dock surface at the bottom.
     val dockBase = if (dark) {
-        lerp(scheme.surface, Color.Black, 0.24f)
+        lerp(scheme.surface, Color.Black, 0.22f)
     } else {
-        lerp(scheme.surface, scheme.surfaceVariant, 0.48f)
+        lerp(scheme.surface, scheme.surfaceVariant, 0.45f)
     }
-    val capsuleTop = lerp(
-        lerp(dockBase, Color.White, if (dark) 0.055f else 0.10f),
-        neon,
-        if (dark) 0.07f else 0.03f,
-    )
-    val capsuleMid = lerp(dockBase, neon, if (dark) 0.045f else 0.03f)
-    val capsuleBottom = if (dark) lerp(dockBase, Color.Black, 0.26f) else lerp(dockBase, Color.Black, 0.04f)
-    val edgeTop = if (dark) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.10f)
-    val edgeMid = if (dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.04f)
-    val edgeBottom = neon.copy(alpha = if (dark) 0.20f else 0.24f)
+    val capsuleTop = lerp(dockBase, neon, if (dark) 0.42f else 0.34f)
+    val capsuleMid = lerp(dockBase, neon, if (dark) 0.25f else 0.20f)
+    val capsuleBottom = if (dark) {
+        lerp(dockBase, neon, 0.10f)
+    } else {
+        lerp(dockBase, neon, 0.12f)
+    }
 
     val title = tagline
     val subtitle = status?.takeIf { it.isNotBlank() && !it.equals(tagline, ignoreCase = true) }
@@ -204,66 +195,13 @@ internal fun RxWaveHero(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(vertical = 2.dp)
-                .shadow(10.dp, RX_HERO_SHAPE, clip = false)
                 .clip(RX_HERO_SHAPE)
-                .background(Brush.verticalGradient(listOf(capsuleTop, capsuleMid, capsuleBottom)))
-                .border(
-                    BorderStroke(
-                        0.8.dp,
-                        Brush.verticalGradient(listOf(edgeTop, edgeMid, edgeBottom)),
-                    ),
-                    RX_HERO_SHAPE,
-                ),
+                .background(Brush.verticalGradient(listOf(capsuleTop, capsuleMid, capsuleBottom))),
         ) {
-            // Ambient accent reflections inside the capsule.
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .drawBehind {
-                        val rightRadius = size.height * 1.35f
-                        val rightCenter = Offset(size.width * 0.92f, size.height * 0.06f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    neon.copy(alpha = if (dark) 0.20f else 0.13f),
-                                    neon.copy(alpha = 0.055f),
-                                    Color.Transparent,
-                                ),
-                                center = rightCenter,
-                                radius = rightRadius,
-                            ),
-                            radius = rightRadius,
-                            center = rightCenter,
-                        )
-                        val leftRadius = size.height * 1.1f
-                        val leftCenter = Offset(size.width * 0.04f, size.height * 0.98f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    neon.copy(alpha = if (dark) 0.11f else 0.06f),
-                                    Color.Transparent,
-                                ),
-                                center = leftCenter,
-                                radius = leftRadius,
-                            ),
-                            radius = leftRadius,
-                            center = leftCenter,
-                        )
-                    },
-            )
-            WaveRibbon(
-                playing = playing,
-                reduceMotion = reduceMotion,
-                phase = { phase.floatValue },
-                beat = { beat.floatValue },
-                accent = neon,
-                modifier = Modifier.matchParentSize(),
-            )
-
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+                    .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WaveArtwork(
@@ -274,10 +212,10 @@ internal fun RxWaveHero(
                     reduceMotion = reduceMotion,
                     phase = { phase.floatValue },
                     beat = { beat.floatValue },
-                    size = 66.dp,
+                    size = 64.dp,
                 )
 
-                Spacer(Modifier.width(15.dp))
+                Spacer(Modifier.width(14.dp))
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -285,8 +223,7 @@ internal fun RxWaveHero(
                     Row(
                         modifier = Modifier
                             .clip(RX_BADGE_SHAPE)
-                            .background(neon.copy(alpha = if (dark) 0.13f else 0.10f))
-                            .border(0.5.dp, neon.copy(alpha = 0.24f), RX_BADGE_SHAPE)
+                            .background(neon.copy(alpha = if (dark) 0.18f else 0.14f))
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -310,7 +247,7 @@ internal fun RxWaveHero(
                             maxLines = 1,
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(5.dp))
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleLarge.copy(
@@ -324,7 +261,7 @@ internal fun RxWaveHero(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (!subtitle.isNullOrBlank()) {
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall.copy(
@@ -332,7 +269,7 @@ internal fun RxWaveHero(
                                 fontSize = 12.sp,
                                 lineHeight = 15.sp,
                             ),
-                            color = ink.copy(alpha = 0.62f),
+                            color = ink.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -346,10 +283,8 @@ internal fun RxWaveHero(
                     label = primaryLabel,
                     accent = buttonColor,
                     iconTint = buttonInk,
-                    glow = neon,
                     reduceMotion = reduceMotion,
-                    beat = { beat.floatValue },
-                    size = 58.dp,
+                    size = 56.dp,
                     iconSize = 26.dp,
                     onClick = primaryAction,
                 )
@@ -376,23 +311,6 @@ private fun WaveArtwork(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier
-                .matchParentSize()
-                .drawBehind {
-                    val radius = this.size.minDimension * 0.66f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accent.copy(alpha = if (playing) 0.30f else 0.16f),
-                                accent.copy(alpha = 0.06f),
-                                Color.Transparent,
-                            ),
-                        ),
-                        radius = radius,
-                    )
-                },
-        )
-        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
@@ -406,26 +324,11 @@ private fun WaveArtwork(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .drawBehind {
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.10f),
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.24f),
-                                    ),
-                                ),
-                            )
-                        },
-                )
             } else {
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
-                    tint = accent.copy(alpha = 0.80f),
+                    tint = accent.copy(alpha = 0.85f),
                     modifier = Modifier.size(30.dp),
                 )
             }
@@ -437,10 +340,10 @@ private fun WaveArtwork(
                     1.3.dp,
                     Brush.sweepGradient(
                         listOf(
-                            accent.copy(alpha = if (playing) 0.92f else 0.62f),
+                            accent.copy(alpha = if (playing) 0.95f else 0.70f),
                             Color.White.copy(alpha = 0.34f),
-                            accent.copy(alpha = 0.42f),
-                            accent.copy(alpha = if (playing) 0.92f else 0.62f),
+                            accent.copy(alpha = 0.48f),
+                            accent.copy(alpha = if (playing) 0.95f else 0.70f),
                         ),
                     ),
                     CircleShape,
@@ -452,7 +355,7 @@ private fun WaveArtwork(
                 .size(20.dp)
                 .clip(CircleShape)
                 .background(base)
-                .border(0.8.dp, accent.copy(alpha = 0.68f), CircleShape),
+                .border(0.8.dp, accent.copy(alpha = 0.72f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             TinyEqualizer(
@@ -462,56 +365,6 @@ private fun WaveArtwork(
                 beat = beat,
                 color = accent,
                 modifier = Modifier.size(width = 10.dp, height = 8.dp),
-            )
-        }
-    }
-}
-
-/** A quiet accent wave running along the lower glass edge. */
-@Composable
-private fun WaveRibbon(
-    playing: Boolean,
-    reduceMotion: Boolean,
-    phase: () -> Float,
-    beat: () -> Float,
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier) {
-        val p = phase()
-        val b = beat()
-        val baseline = size.height - 8.dp.toPx()
-        val amplitude = (2.2f + 2.4f * b) * density
-        val cycles = 2.2f
-        val moving = playing && !reduceMotion
-        repeat(2) { layer ->
-            val path = Path()
-            val step = 6.dp.toPx()
-            var x = 0f
-            val phaseOffset = if (layer == 0) 0f else 1.35f
-            while (x <= size.width) {
-                val t = x / size.width.coerceAtLeast(1f)
-                val envelope = sin(t * PI.toFloat()).coerceAtLeast(0f).pow(0.6f)
-                val spin = if (moving) p * 1.9f else 0f
-                val y = baseline +
-                    sin(t * cycles * 2f * PI.toFloat() + spin + phaseOffset) *
-                    amplitude * envelope * (if (layer == 0) 1f else 0.68f)
-                if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
-                x += step
-            }
-            val alpha = when {
-                playing && layer == 0 -> 0.24f
-                playing -> 0.11f
-                layer == 0 -> 0.13f
-                else -> 0.055f
-            }
-            drawPath(
-                path = path,
-                color = accent.copy(alpha = alpha),
-                style = Stroke(
-                    width = (if (layer == 0) 1.2f else 0.9f).dp.toPx(),
-                    cap = StrokeCap.Round,
-                ),
             )
         }
     }
@@ -558,9 +411,8 @@ private fun TinyEqualizer(
 }
 
 /**
- * The capsule's play/pause control: a springy press, a goldilocks glow driven
- * by the music, pulsing rings while the station plays and a scale/fade morph
- * between the two glyphs.
+ * The capsule's play/pause control: a springy press, pulsing rings while the
+ * station plays and a scale/fade morph between the two glyphs.
  */
 @Composable
 private fun WavePlayButton(
@@ -568,9 +420,7 @@ private fun WavePlayButton(
     label: String,
     accent: Color,
     iconTint: Color,
-    glow: Color,
     reduceMotion: Boolean,
-    beat: () -> Float,
     size: Dp,
     iconSize: Dp,
     onClick: () -> Unit,
@@ -584,22 +434,6 @@ private fun WavePlayButton(
     )
 
     Box(contentAlignment = Alignment.Center) {
-        Box(
-            modifier = Modifier
-                .size(size * 1.42f)
-                .drawBehind {
-                    val energy = beat().coerceIn(0f, 1f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                glow.copy(alpha = 0.22f + 0.18f * energy),
-                                glow.copy(alpha = 0.07f + 0.05f * energy),
-                                Color.Transparent,
-                            ),
-                        ),
-                    )
-                },
-        )
         if (playing && !reduceMotion) {
             WavePlayRings(accent = accent, buttonSize = size)
         }
@@ -610,7 +444,6 @@ private fun WavePlayButton(
                     scaleX = pressScale
                     scaleY = pressScale
                 }
-                .shadow(6.dp, CircleShape, clip = false)
                 .clip(CircleShape)
                 .background(
                     Brush.verticalGradient(
@@ -620,16 +453,6 @@ private fun WavePlayButton(
                             lerp(accent, Color.Black, 0.14f),
                         ),
                     ),
-                )
-                .border(
-                    0.9.dp,
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.58f),
-                            Color.White.copy(alpha = 0.10f),
-                        ),
-                    ),
-                    CircleShape,
                 )
                 .clickable(
                     interactionSource = interaction,

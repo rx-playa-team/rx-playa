@@ -88,6 +88,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install native audio libraries
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libflac-dev libopus-dev
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: flashmusic/go.mod
@@ -105,6 +108,9 @@ jobs:
         working-directory: streamer
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install native audio libraries
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libflac-dev libopus-dev
 
       - uses: actions/setup-go@v5
         with:

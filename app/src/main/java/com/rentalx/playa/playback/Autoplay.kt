@@ -101,6 +101,9 @@ private const val TRACK_WAVE_HOP_TIMEOUT_MS = 2_500L
 private const val TRACK_WAVE_YOUTUBE_TIMEOUT_MS = 1_500L
 private const val TRACK_WAVE_SOURCE_TIMEOUT_MS = 2_000L
 
+/** Below this many Yandex similar rows the track wave also asks YouTube radio. */
+private const val MIN_YANDEX_TRACK_WAVE_ROWS = 5
+
 @Volatile
 private var youTubeRadioRefusedUntilMs = 0L
 
@@ -437,12 +440,16 @@ private suspend fun loadWaveAutoplayBatch(
     val recentServed = WaveMemory.recentlyServed()
     val tasteProfile = WaveSession.effectiveProfile(likedFallback = liked, disliked = disliked)
     val picked = ArrayList<Song>(limit)
+    val skipLiked = activeMode !is WaveSession.Mode.Track
     fun accept(songs: List<Song>, allowRecent: Boolean = false) {
         for (song in songs) {
             if (picked.size >= limit) return
             if (isUnwantedWaveUpload(song)) continue
             if (TrackRatingStore.isDisliked(song, disliked)) continue
-            if (liked.any { QueueBuilder.isSameRecording(it, song) }) continue
+            // A track-seeded station keeps its similarity graph: if most of the
+            // similar rows are already liked, replaying them beats substituting
+            // an unrelated personal-wave row just to stay novel.
+            if (skipLiked && liked.any { QueueBuilder.isSameRecording(it, song) }) continue
             if (!allowRecent && (song.videoId in recentServed.videoIds ||
                 PersonalWavePlanner.recordingKey(song) in recentServed.recordings)
             ) continue
@@ -612,9 +619,23 @@ private suspend fun fetchTrackWavePool(
         }.orEmpty()
     }
     val yandexRows = yandexJob.await()
-    val firstHopRaw = if (yandexRows.size >= enough) {
+    val firstHopRaw = if (yandexRows.size >= MIN_YANDEX_TRACK_WAVE_ROWS) {
+        // Yandex's recording-level similarity is the cleanest source for a
+        // track station. Once it has spoken, keep YouTube's radio out of the
+        // first hop: a fuzzy twin or a broad watch queue can inject unrelated
+        // pop/rap. Fill the rest from the seed artist and the neighbours the
+        // similar graph already named.
         ytJob.cancel()
-        yandexRows
+        if (yandexRows.size >= enough) {
+            yandexRows
+        } else {
+            yandexRows + SourceRadio.relatedDiverse(
+                seed = seed,
+                neighbors = neighbors,
+                limit = targetSize.coerceAtLeast(12),
+                timeoutMs = TRACK_WAVE_SOURCE_TIMEOUT_MS,
+            )
+        }
     } else {
         val youtubeRows = ytJob.await()
         if (yandexRows.size + youtubeRows.size >= enough) {
@@ -671,26 +692,15 @@ private suspend fun fetchTrackWavePool(
             async {
                 sem.withPermit {
                     withTimeoutOrNull(TRACK_WAVE_HOP_TIMEOUT_MS) {
-                        coroutineScope {
-                            val sources = async {
-                                SourceRadio.related(
-                                    neighbor,
-                                    WAVE_RADIO_PER_SOURCE,
-                                    timeoutMs = TRACK_WAVE_SOURCE_TIMEOUT_MS,
-                                )
-                            }
-                            val yt = withTimeoutOrNull(TRACK_WAVE_YOUTUBE_TIMEOUT_MS) {
-                                youtubeSeedFor(neighbor)
-                                    ?.let { youTubeRadio(it, preferVideo = neighbor.isVideo) }
-                                    .orEmpty()
-                            }.orEmpty()
-                            if (yt.isNotEmpty()) {
-                                sources.cancel()
-                                yt
-                            } else {
-                                sources.await()
-                            }
-                        }
+                        // Same-artist catalogue search only. Expanding a track
+                        // station through YouTube radio for a neighbour artist
+                        // was another way for unrelated acts (Medkid, random
+                        // pop/rap) to leak into a phonk seed's station.
+                        SourceRadio.related(
+                            neighbor,
+                            WAVE_RADIO_PER_SOURCE,
+                            timeoutMs = TRACK_WAVE_SOURCE_TIMEOUT_MS,
+                        )
                     }.orEmpty()
                 }
             }
@@ -702,10 +712,14 @@ private suspend fun fetchTrackWavePool(
         .filterNot { isUnwantedWaveUpload(it) }
         .filterNot { isStrangerEdit(it, seed) }
         .let(RecordingIdentity::distinctSongs)
-    val liked = TrackRatingStore.likedSongs()
-    finalRows.filterNot { row ->
-        liked.any { QueueBuilder.isSameRecording(it, row) }
-    }
+    // Track-seeded stations must not trade similar tracks for unrelated ones
+    // merely because they are already liked: fresh rows lead, liked similar
+    // rows stay behind them as a safe tail.
+    val likedKeys = TrackRatingStore.likedSongs()
+        .mapTo(HashSet()) { PersonalWavePlanner.recordingKey(it) }
+    val fresh = finalRows.filterNot { PersonalWavePlanner.recordingKey(it) in likedKeys }
+    val familiar = finalRows.filter { PersonalWavePlanner.recordingKey(it) in likedKeys }
+    fresh + familiar
 }
 
 private fun filterWaveCandidates(
