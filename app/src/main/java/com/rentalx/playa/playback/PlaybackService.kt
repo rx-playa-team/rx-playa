@@ -566,6 +566,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
+    private var deviceCallbackRegistered = false
     private val bluetoothTracker by lazy { BluetoothAudioTracker(this) }
     private var currentAudioInputFormat: Format? = null
     private val outputDeviceCallback = object : AudioDeviceCallback() {
@@ -1880,6 +1881,7 @@ class PlaybackService : MediaLibraryService() {
         // through, and again at every handoff.
         sparePlayer.audioSessionId = exoPlayer.audioSessionId
         audioManager?.registerAudioDeviceCallback(outputDeviceCallback, null)
+        deviceCallbackRegistered = true
         applyOutputRoute()
 
         AppSettings.audioSessionId.value = exoPlayer.audioSessionId
@@ -7930,7 +7932,10 @@ class PlaybackService : MediaLibraryService() {
         castPlayback.release()
         closeAudioEffectSession()
         bluetoothTracker.stop()
-        audioManager?.unregisterAudioDeviceCallback(outputDeviceCallback)
+        if (deviceCallbackRegistered) {
+            deviceCallbackRegistered = false
+            runCatching { audioManager?.unregisterAudioDeviceCallback(outputDeviceCallback) }
+        }
         partySync?.stop()
         partySync = null
         player?.let {
@@ -7970,10 +7975,15 @@ class PlaybackService : MediaLibraryService() {
                 val lastStart = listenBrainzStartMs
                 val lastDuration = player?.duration?.takeIf { it > 0 }
                 CoroutineScope(Dispatchers.IO).launch {
-                    ListenBrainzManager.submitFinished(
-                        lbToken, lastSong, lastStart, System.currentTimeMillis(), lastDuration,
-                        AppSettings.listenBrainzPrimaryArtistOnly.value,
-                    )
+                    // Detached so the request outlives the cancelled service
+                    // scope, but bounded so a dead network cannot leave the
+                    // song and token captured forever.
+                    withTimeoutOrNull(8_000L) {
+                        ListenBrainzManager.submitFinished(
+                            lbToken, lastSong, lastStart, System.currentTimeMillis(), lastDuration,
+                            AppSettings.listenBrainzPrimaryArtistOnly.value,
+                        )
+                    }
                 }
             }
         }

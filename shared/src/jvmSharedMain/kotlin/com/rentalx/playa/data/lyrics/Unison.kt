@@ -49,7 +49,11 @@ object Unison {
         val response = runCatching { lyricsJson.decodeFromString<Response>(body) }.getOrNull()
             ?: return@withContext null
         if (response.success != true) return@withContext null
-        linesOf(response.data ?: return@withContext null)
+        val data = response.data ?: return@withContext null
+        if (!data.song.isNullOrBlank() && !data.artist.isNullOrBlank() &&
+            !LyricsMatch.sameSong(title, artist, data.song, data.artist, durationMs)
+        ) return@withContext null
+        linesOf(data)
     }
 
     /** The three shapes, told apart by what the entry says it is. */

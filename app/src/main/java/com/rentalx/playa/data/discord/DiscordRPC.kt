@@ -3,10 +3,8 @@ package com.rentalx.playa.data.discord
 import android.content.Context
 import com.rentalx.playa.R
 import com.rentalx.playa.data.model.Song
-import com.rentalx.playa.data.model.artworkAt
 import com.my.kizzy.rpc.KizzyRPC
 import com.my.kizzy.rpc.RpcImage
-import java.util.Locale
 
 /**
  * Publishes what's playing to Discord as a Rich Presence activity.
@@ -70,49 +68,37 @@ class DiscordRPC(
         listenUrl: String = watchUrl(song),
         defaultButton1Text: String = DEFAULT_BUTTON_1,
     ) = runCatching {
-        val currentTime = System.currentTimeMillis()
+        val card = buildDiscordCard(
+            song = song,
+            currentPlaybackTimeMillis = currentPlaybackTimeMillis,
+            durationMillis = durationMillis,
+            playbackSpeed = playbackSpeed,
+            useDetails = useDetails,
+            status = status,
+            button1Text = button1Text,
+            button1Visible = button1Visible,
+            button2Text = button2Text,
+            button2Visible = button2Visible,
+            activityType = activityType,
+            activityName = activityName,
+            appName = appName(),
+            audioQuality = audioQuality,
+            listenUrl = listenUrl,
+            defaultButton1Text = defaultButton1Text,
+        )
 
-        val adjustedPlaybackTime = (currentPlaybackTimeMillis / playbackSpeed).toLong()
-        val calculatedStartTime = currentTime - adjustedPlaybackTime
-
-        val songTitleWithRate = if (playbackSpeed != 1.0f) {
-            "${song.title} [${String.format(Locale.ROOT, "%.2fx", playbackSpeed)}]"
-        } else {
-            song.title
-        }
-
-        val remainingDuration = durationMillis - currentPlaybackTimeMillis
-        val adjustedRemainingDuration = (remainingDuration / playbackSpeed).toLong()
-
-        val buttonsList = mutableListOf<Pair<String, String>>()
-        if (button1Visible) {
-            val resolvedText = resolveVariables(
-                button1Text.ifEmpty { defaultButton1Text },
-                song,
-            )
-            buttonsList.add(resolvedText to listenUrl)
-        }
-
-        if (button2Visible) {
-            // The card's own link, not the track's: a permanent way back to
-            // where this build came from, whatever is playing.
-            buttonsList.add(resolveVariables(button2Text.ifEmpty { DEFAULT_BUTTON_2 }, song) to PROJECT_URL)
-        }
-
-        val type = when (activityType) {
+        val type = when (card.type) {
             "playing" -> Type.PLAYING
             "watching" -> Type.WATCHING
             "competing" -> Type.COMPETING
             else -> Type.LISTENING
         }
 
-        val name = activityName.ifEmpty { appName() }
-
         setActivity(
-            name = name,
-            details = songTitleWithRate,
-            state = song.artist,
-            detailsUrl = listenUrl,
+            name = card.name,
+            details = card.details,
+            state = card.state,
+            detailsUrl = card.detailsUrl,
             // Asked for at a size Discord's own card actually draws — the row
             // thumbnail our lists use is 160px and reads soft blown up to the
             // 96dp sleeve in a presence card.
@@ -120,23 +106,21 @@ class DiscordRPC(
             // A track with no artwork — or with artwork Discord can't reach,
             // which is anything that isn't an http URL — sends none, and Discord
             // draws the Playa application's own icon in its place.
-            largeImage = song.artworkAt(ART_PX)
-                ?.takeIf { it.startsWith("http") }
-                ?.let(RpcImage::ExternalImage),
+            largeImage = card.largeImageUrl?.let(RpcImage::ExternalImage),
             smallImage = null,
             // The card's optional third information line. Kept absent for
             // ordinary lossy streams so Discord only calls attention to a
             // measured premium format.
-            largeText = audioQuality,
+            largeText = card.largeText,
             smallText = null,
-            buttons = if (buttonsList.isNotEmpty()) buttonsList else null,
+            buttons = card.buttons.takeIf { it.isNotEmpty() },
             type = type,
-            statusDisplayType = if (useDetails) StatusDisplayType.DETAILS else StatusDisplayType.STATE,
-            since = currentTime,
-            startTime = calculatedStartTime,
-            endTime = currentTime + adjustedRemainingDuration,
+            statusDisplayType = if (card.useDetails) StatusDisplayType.DETAILS else StatusDisplayType.STATE,
+            since = card.sinceMs,
+            startTime = card.startTimeMs,
+            endTime = card.endTimeMs,
             applicationId = DiscordApplication.ID,
-            status = status,
+            status = card.status,
         )
     }
 
@@ -146,18 +130,18 @@ class DiscordRPC(
      * a side-by-side dev install should still look like playa to everyone
      * else on Discord.
      */
-    private fun appName(): String =
-        context.getString(R.string.app_name).removeSuffix(" Dev")
+    private fun appName(): String = appName(context)
 
     companion object {
+        /** The app's own display name, minus the dev flavor's suffix. */
+        fun appName(context: Context): String =
+            context.getString(R.string.app_name).removeSuffix(" Dev")
+
         const val DEFAULT_BUTTON_1 = "Listen on YouTube Music"
         const val DEFAULT_BUTTON_2 = "Visit RX Playa"
 
         /** Where the card's second button goes: this build's own repository. */
         const val PROJECT_URL = "https://github.com/rx-playa-team/rx-playa"
-
-        /** Discord draws the sleeve at roughly 96dp; 480px covers it on any density. */
-        private const val ART_PX = 480
 
         /**
          * Where the card's button sends whoever taps it.

@@ -62,6 +62,20 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!--
+      Local Discord Rich Presence: binds to the Discord app's Social SDK RPC
+      service on this device. Only the packages that ship that service are
+      queried, so package visibility stays narrow on Android 11+.
+    -->
+    <queries>
+        <intent>
+            <action android:name="com.discord.socialsdk.rpc.IDiscordRpcService" />
+        </intent>
+        <package android:name="com.discord" />
+        <package android:name="app.revenge" />
+        <package android:name="cocobo1.pupu.app" />
+    </queries>
+
     <application
         android:name=".PlayaApplication"
         android:allowBackup="true"

@@ -100,6 +100,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Surface
@@ -124,6 +126,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -458,6 +461,9 @@ import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import com.rentalx.playa.data.model.HomeSource
 import kotlinx.coroutines.delay
 import kotlin.coroutines.cancellation.CancellationException
@@ -491,7 +497,11 @@ private const val INITIAL_RADIO_TRACKS = 24
  * Tracks the account's own station hands over at once, played while the rest of
  * the wave is still being planned — see [startPersonalWave].
  */
-private const val QUICK_WAVE_TRACKS = 12
+private const val QUICK_WAVE_TRACKS = 5
+private const val QUICK_WAVE_TIMEOUT_MS = 2_500L
+private const val PERSONAL_WAVE_START_TRACKS = 8
+private const val PERSONAL_WAVE_START_SEEDS = 6
+private const val PERSONAL_WAVE_START_TIMEOUT_MS = 4_000L
 private const val PERSONAL_WAVE_TRACKS_FOR_TRACK = 25
 
 private fun shelfItemSong(item: ShelfItem): Song? =
@@ -505,49 +515,11 @@ private fun shelfItemSong(item: ShelfItem): Song? =
         )
     }
 
-/** Drops already-heard/liked rows from a provider mix, keeping the mix when nothing fresh remains. */
-private fun freshMix(station: List<Song>): List<Song> {
-    if (station.size < 2) return station
-    val recent = WaveMemory.recentlyServed()
-    val played = WaveSession.recentlyPlayedSongs()
-    val liked = TrackRatingStore.likedSongs()
-    val fresh = station.filterNot { song ->
-        song.videoId in recent.videoIds ||
-            PersonalWavePlanner.recordingKey(song) in recent.recordings ||
-            played.any { QueueBuilder.isSameRecording(it, song) } ||
-            liked.any { QueueBuilder.isSameRecording(it, song) }
-    }
-    return fresh.ifEmpty { station }
-}
-
 /**
  * How large a queue may be before reading it row by row over the binder stops
  * being worth it. See `timelineOf`.
  */
 private const val MAX_TIMELINE_REBUILD = 200
-
-/**
- * One press of the RX Wave pill.
- *
- * The queue is out of the new station: a wave pressed while the last one is
- * still playing must not hand back its own tracks. When nothing fresh is left
- * the station comes back empty — the caller builds a track-seeded wave from
- * another seed instead of replaying the same tracks.
- *
- * Top-level rather than inline in `PlayaApp`, which is one composable close
- * to the JVM's method-size ceiling.
- */
-private suspend fun freshPersonalWave(
-    profile: com.rentalx.playa.data.personalization.TasteProfile,
-    queue: List<Song>,
-): List<Song> {
-    suspend fun plan(ignoreRecent: Boolean): List<Song> =
-        runCatching { loadPersonalWave(profile, exclude = queue, ignoreRecent = ignoreRecent) }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()?.getOrNull().orEmpty()
-    val fresh = plan(ignoreRecent = false)
-    return fresh.ifEmpty { plan(ignoreRecent = true) }
-}
 
 /**
  * Pauses [appBackdrop] while a page is actively scrolling, without storing
@@ -1716,16 +1688,31 @@ private fun PlayaApp(
     val replayLabel = stringResource(R.string.replay)
     val queueLabel = stringResource(R.string.queue)
     val bitWaveLabel = stringResource(R.string.bitwave)
+    val waveGlowColors = com.rentalx.playa.ui.components.rememberArtworkGlowColors(player.song?.thumbnailUrl)
+    val systemAccent = remember(darkTheme, context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).primary
+        } else {
+            Color.Unspecified
+        }
+    }
     val sharedLinkLabel = stringResource(R.string.shared_link)
     val openedFileLabel = stringResource(R.string.opened_file)
-    val tabs = remember(homeLabel, exploreLabel, libraryLabel, favoritesLabel, searchLabel) {
+    val tabs = remember(homeLabel, libraryLabel, favoritesLabel, searchLabel) {
         listOf(
             BottomTab(homeLabel, PlayaIcons.Home),
-            BottomTab(exploreLabel, PlayaIcons.TabExplore),
             BottomTab(libraryLabel, PlayaIcons.TabLibrary),
             BottomTab(favoritesLabel, PlayaIcons.StarFilled),
             BottomTab(searchLabel, PlayaIcons.TabSearch),
         )
+    }
+    // The Explore tab is gone from the app; tab constants stay stable so
+    // navigation state keeps its meaning, while bar slots are mapped through
+    // this list.
+    val tabOrder = remember { listOf(TAB_HOME, TAB_LIBRARY, TAB_FAVORITES, TAB_SEARCH) }
+    val selectedTabSlot = tabOrder.indexOf(selectedTab).coerceAtLeast(0)
+    LaunchedEffect(Unit) {
+        if (selectedTab == TAB_EXPLORE) selectedTab = TAB_HOME
     }
 
     val scope = rememberCoroutineScope()
@@ -2278,58 +2265,77 @@ private fun PlayaApp(
             waveBuild?.cancel()
             val stationName = WaveSession.trackWaveTitle(song)
             WaveSession.setTrack(song, stationName)
-            val originalManualQueue = (0 until originalController.mediaItemCount)
-                .map { originalController.getMediaItemAt(it) }
-                .filterNot { it.fromAutoplay }
-                .map { it.mediaId }
-            waveBuild = scope.launch {
-                val seed = song.asRxWaveTrack(stationName)
-                val waveTracks = runCatching {
-                    loadTrackWave(
-                        seed = song,
-                        existing = listOf(song),
-                        limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
-                        stationName = stationName,
-                    )
-                }.onFailure {
-                    if (it is CancellationException) throw it
-                }.getOrDefault(emptyList()).ifEmpty {
-                    // The seed's own radio pool is exhausted: continue the
-                    // station from the personal rotor/planner instead of
-                    // giving up or replaying its recent window.
-                    runCatching {
-                        loadAutoplayTracks(
-                            existing = listOf(seed),
-                            seedSong = seed,
-                            limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
-                        ).getOrNull().orEmpty().map { it.asRxWaveTrack(stationName) }
-                    }.onFailure {
-                        if (it is CancellationException) throw it
-                    }.getOrDefault(emptyList())
-                }
-                if (waveTracks.isEmpty()) {
-                    if (request == playRequestGeneration) {
-                        Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
-                    }
-                    return@launch
-                }
-                val activeController = controller
-                if (activeController == null) {
-                    showQueueNotice(context.getString(R.string.player_not_ready))
-                    return@launch
-                }
-                val activeManualQueue = (0 until activeController.mediaItemCount)
-                    .map { activeController.getMediaItemAt(it) }
+            val seed = song.asRxWaveTrack(stationName)
+            val currentIndex = originalController.currentMediaItemIndex
+            val currentItem = originalController.currentMediaItem
+            if (currentIndex >= 0 && currentItem?.mediaId == song.videoId) {
+                // The seed is already the current MediaItem: keep it untouched
+                // and swap the tail once its station rows arrive.
+                val originalManualQueue = (0 until originalController.mediaItemCount)
+                    .map { originalController.getMediaItemAt(it) }
                     .filterNot { it.fromAutoplay }
                     .map { it.mediaId }
-                if (request != playRequestGeneration || activeManualQueue != originalManualQueue) {
-                    return@launch
-                }
-                WaveMemory.remember(listOf(seed) + waveTracks)
-                activeController.beginRadioQueue()
-                val currentIndex = activeController.currentMediaItemIndex
-                val currentItem = activeController.currentMediaItem
-                if (currentIndex >= 0 && currentItem?.mediaId == song.videoId) {
+                waveBuild = scope.launch {
+                    val waveTracks = runCatching {
+                        loadTrackWave(
+                            seed = song,
+                            existing = listOf(song),
+                            limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
+                            stationName = stationName,
+                            expandNeighbors = false,
+                        )
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                    }.getOrDefault(emptyList()).ifEmpty {
+                        // The seed's own radio pool is exhausted: continue the
+                        // station from the personal rotor/planner instead of
+                        // giving up or replaying its recent window.
+                        runCatching {
+                            loadAutoplayTracks(
+                                existing = listOf(seed),
+                                seedSong = seed,
+                                limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
+                            ).getOrNull().orEmpty().map { it.asRxWaveTrack(stationName) }
+                        }.onFailure {
+                            if (it is CancellationException) throw it
+                        }.getOrDefault(emptyList())
+                    }
+                    if (waveTracks.isEmpty()) {
+                        if (request == playRequestGeneration) {
+                            // The station could not be built (blocked catalogue, no
+                            // network): still play the seed the listener asked for
+                            // instead of leaving them with an error notice.
+                            val activeController = controller
+                            if (activeController != null) {
+                                val activeManualQueue = (0 until activeController.mediaItemCount)
+                                    .map { activeController.getMediaItemAt(it) }
+                                    .filterNot { it.fromAutoplay }
+                                    .map { it.mediaId }
+                                if (activeManualQueue == originalManualQueue) {
+                                    WaveMemory.remember(listOf(seed))
+                                    activeController.beginRadioQueue()
+                                    activeController.playSongs(listOf(seed), 0)
+                                    activeController.commitRadioQueue()
+                                    activeRadioSeed = seed.videoId to stationName
+                                }
+                            }
+                        }
+                        return@launch
+                    }
+                    val activeController = controller
+                    if (activeController == null) {
+                        showQueueNotice(context.getString(R.string.player_not_ready))
+                        return@launch
+                    }
+                    val activeManualQueue = (0 until activeController.mediaItemCount)
+                        .map { activeController.getMediaItemAt(it) }
+                        .filterNot { it.fromAutoplay }
+                        .map { it.mediaId }
+                    if (request != playRequestGeneration || activeManualQueue != originalManualQueue) {
+                        return@launch
+                    }
+                    WaveMemory.remember(listOf(seed) + waveTracks)
+                    activeController.beginRadioQueue()
                     activeController.addMediaItems(currentIndex + 1, waveTracks.map { it.toMediaItem() })
                     val oldTail = currentIndex + 1 + waveTracks.size
                     if (oldTail < activeController.mediaItemCount) {
@@ -2337,11 +2343,20 @@ private fun PlayaApp(
                     }
                     if (currentIndex > 0) activeController.removeMediaItems(0, currentIndex)
                     activeRadioSeed = seed.videoId to stationName
-                } else {
-                    activeRadioSeed = seed.videoId to stationName
-                    activeController.playSongs(listOf(seed) + waveTracks, 0)
+                    activeController.commitRadioQueue()
                 }
-                activeController.commitRadioQueue()
+            } else {
+                // Start playing the seed at once; AutoPlay builds the rest of
+                // the station on the media-item transition in the background.
+                waveBuild = scope.launch {
+                    val activeController = controller ?: return@launch
+                    if (request != playRequestGeneration) return@launch
+                    WaveMemory.remember(listOf(seed))
+                    activeController.beginRadioQueue()
+                    activeController.playSongs(listOf(seed), 0)
+                    activeController.commitRadioQueue()
+                    activeRadioSeed = seed.videoId to stationName
+                }
             }
         }
     }
@@ -2372,7 +2387,7 @@ private fun PlayaApp(
                 }
                 activeRadioSeed = null
                 activeController.beginRadioQueue()
-                activeController.playSongs(freshMix(station), 0)
+                activeController.playSongs(station, 0)
                 activeController.commitRadioQueue()
             }
         }
@@ -2420,7 +2435,7 @@ private fun PlayaApp(
                 }
                 activeRadioSeed = null
                 activeController.beginRadioQueue()
-                activeController.playSongs(freshMix(station), 0)
+                activeController.playSongs(station, 0)
                 activeController.commitRadioQueue()
             }
         }
@@ -2444,9 +2459,9 @@ private fun PlayaApp(
      * It opened the catalogue's My Supermix before, and that mix belongs to the
      * session's account rather than to the person holding the phone — a guest
      * session answers with the same suggestions for everybody. The wave now
-     * comes from the taste profile (likes, listens, history, playlists) through
-     * [loadPersonalWave]; the mix is only the fallback for a phone that has
-     * played nothing yet.
+     * starts from one page of the personal rotor; when that page is empty a
+     * known seed starts at once and AutoPlay fills the station from the taste
+     * profile in the background.
      */
     val startPersonalWave: () -> Unit = {
         val request = ++playRequestGeneration
@@ -2471,38 +2486,6 @@ private fun PlayaApp(
             val liked = TrackRatingStore.likedSongs()
             val inQueue = player.queue.mapTo(HashSet()) { it.videoId }
             val recentServed = WaveMemory.recentlyServed()
-            if (!offline) {
-                val quick = runCatching {
-                    SourceRadio.yandexPersonalWave(QUICK_WAVE_TRACKS)
-                }.onFailure {
-                    if (it is CancellationException) throw it
-                }.getOrDefault(emptyList())
-                val playableQuick = quick
-                    .filterNot { it.videoId in inQueue }
-                    .filterNot { isUnwantedWaveUpload(it) }
-                    .filterNot { TrackRatingStore.isDisliked(it, disliked) }
-                    .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
-                    .distinctBy { PersonalWavePlanner.recordingKey(it) }
-                val strictQuick = playableQuick.filterNot {
-                    it.videoId in recentServed.videoIds ||
-                        PersonalWavePlanner.recordingKey(it) in recentServed.recordings
-                }
-                val station = strictQuick.map { it.asRxWaveTrack() }
-                if (station.size >= 2) {
-                    if (request != playRequestGeneration) return@launch
-                    val quickController = controller
-                    if (quickController == null) {
-                        showQueueNotice(context.getString(R.string.player_not_ready))
-                        return@launch
-                    }
-                    WaveMemory.remember(station)
-                    quickController.beginRadioQueue()
-                    quickController.playSongs(station, 0)
-                    quickController.commitRadioQueue()
-                    activeRadioSeed = station.first().videoId to RX_WAVE_RADIO_NAME
-                    return@launch
-                }
-            }
             val homeFallback = personalizedHome.shelves.asSequence()
                 .flatMap { it.items.asSequence() }
                 .mapNotNull(::shelfItemSong)
@@ -2517,48 +2500,121 @@ private fun PlayaApp(
             }
             val effectiveProfile = WaveSession.effectiveProfile(
                 explicitProfile = profile,
-                likedFallback = TrackRatingStore.likedSongs(),
+                likedFallback = liked,
                 extraSeeds = listOfNotNull(player.song) + player.queue + fallbackDownloads + homeFallback,
                 disliked = disliked,
             )
             WaveSession.updateContext(effectiveProfile, homeFallback + fallbackDownloads)
-            val wave = when {
-                offline -> OfflineWave.plan(
-                    downloaded = owned,
-                    likedIds = profile.tracks.filter { it.liked }.mapTo(HashSet()) { it.song.videoId },
-                    excludeIds = inQueue + recentServed.videoIds,
-                )
-                effectiveProfile.isEmpty -> emptyList()
-                else -> freshPersonalWave(effectiveProfile, player.queue)
-            }
             if (request != playRequestGeneration) return@launch
             val activeController = controller
             if (activeController == null) {
                 showQueueNotice(context.getString(R.string.player_not_ready))
                 return@launch
             }
-            if (wave.isEmpty()) {
-                val seed = effectiveProfile.tracks
+            if (offline) {
+                val offlineWave = OfflineWave.plan(
+                    downloaded = owned,
+                    likedIds = profile.tracks.filter { it.liked }.mapTo(HashSet()) { it.song.videoId },
+                    excludeIds = inQueue + recentServed.videoIds,
+                ).map { it.asRxWaveTrack() }
+                if (offlineWave.isNotEmpty()) {
+                    WaveMemory.remember(offlineWave)
+                    activeController.beginRadioQueue()
+                    activeController.playSongs(offlineWave, 0)
+                    activeController.commitRadioQueue()
+                    activeRadioSeed = offlineWave.first().videoId to RX_WAVE_RADIO_NAME
+                    return@launch
+                }
+            } else {
+                // Race one quick rotor page against a bounded first planner pass:
+                // whichever yields recommendations wins. A liked track is never
+                // used as a stand-in seed — it made every press open on the same
+                // liked song before the real wave arrived behind it.
+                val station = withTimeoutOrNull(PERSONAL_WAVE_START_TIMEOUT_MS) {
+                    coroutineScope {
+                        val quickDeferred = async {
+                            runCatching {
+                                withTimeoutOrNull(QUICK_WAVE_TIMEOUT_MS) {
+                                    SourceRadio.yandexPersonalWave(QUICK_WAVE_TRACKS, maxPages = 1)
+                                }
+                            }.onFailure {
+                                if (it is CancellationException) throw it
+                            }.getOrNull().orEmpty()
+                                .filterNot { it.videoId in inQueue }
+                                .filterNot { isUnwantedWaveUpload(it) }
+                                .filterNot { TrackRatingStore.isDisliked(it, disliked) }
+                                .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
+                                .distinctBy { PersonalWavePlanner.recordingKey(it) }
+                                .filterNot {
+                                    it.videoId in recentServed.videoIds ||
+                                        PersonalWavePlanner.recordingKey(it) in recentServed.recordings
+                                }
+                                .map { it.asRxWaveTrack() }
+                        }
+                        val planDeferred = async {
+                            runCatching {
+                                loadPersonalWave(
+                                    profile = effectiveProfile,
+                                    disliked = disliked,
+                                    exclude = player.queue,
+                                    limit = PERSONAL_WAVE_START_TRACKS,
+                                    seedBudget = PERSONAL_WAVE_START_SEEDS,
+                                    expandNeighbors = false,
+                                    usePersonalRotor = false,
+                                )
+                            }.onFailure {
+                                if (it is CancellationException) throw it
+                            }.getOrNull()?.getOrNull().orEmpty()
+                                .map { it.asRxWaveTrack() }
+                        }
+                        val first = select<Pair<Int, List<Song>>> {
+                            quickDeferred.onAwait { 0 to it }
+                            planDeferred.onAwait { 1 to it }
+                        }
+                        val winner = when {
+                            first.second.isNotEmpty() -> first.second
+                            first.first == 0 -> planDeferred.await()
+                            else -> quickDeferred.await()
+                        }
+                        quickDeferred.cancel()
+                        planDeferred.cancel()
+                        winner
+                    }
+                }.orEmpty()
+                if (request != playRequestGeneration) return@launch
+                if (station.isNotEmpty()) {
+                    WaveMemory.remember(station)
+                    activeController.beginRadioQueue()
+                    activeController.playSongs(station, 0)
+                    activeController.commitRadioQueue()
+                    activeRadioSeed = station.first().videoId to RX_WAVE_RADIO_NAME
+                    return@launch
+                }
+            }
+            // Both recommendation sources stayed silent: start from a home-feed
+            // recommendation, then what is queued/playing, and only last a like.
+            val seed = homeFallback.firstOrNull()
+                ?: player.queue.firstOrNull()
+                ?: player.song
+                ?: effectiveProfile.tracks
                     .filter { track ->
                         track.song.videoId.isNotBlank() && track.song.title.isNotBlank() &&
                             track.song.artist.isNotBlank()
                     }
                     .minByOrNull { it.lastPlayedAtMs ?: 0L }
-                    ?.song ?: player.song ?: homeFallback.firstOrNull()
-                if (seed == null) {
-                    showQueueNotice(context.getString(R.string.no_tracks_here))
-                } else {
-                    startTrackRxWave(seed)
-                }
+                    ?.song
+                ?: liked.firstOrNull()
+                ?: fallbackDownloads.firstOrNull()
+            if (seed == null) {
+                showQueueNotice(context.getString(R.string.couldnt_load_tracks))
                 return@launch
             }
-            val station = wave.map { it.asRxWaveTrack() }
-            WaveMemory.remember(station)
-            val seed = station.first()
+            val waveSeed = seed.asRxWaveTrack(RX_WAVE_RADIO_NAME)
+            WaveMemory.remember(listOf(waveSeed))
             activeController.beginRadioQueue()
-            activeController.playSongs(station, 0)
+            activeController.playSongs(listOf(waveSeed), 0)
             activeController.commitRadioQueue()
-            activeRadioSeed = seed.videoId to RX_WAVE_RADIO_NAME
+            activeRadioSeed = waveSeed.videoId to RX_WAVE_RADIO_NAME
         }
     }
     val addToQueue: (Song) -> Unit = { song ->
@@ -2669,7 +2725,7 @@ private fun PlayaApp(
                 showQueueNotice(context.getString(R.string.checking))
                 scope.launch {
                     viewModel.resolveVkSourceSong(song)?.let(action)
-                        ?: showQueueNotice(context.getString(R.string.no_tracks_here))
+                        ?: showQueueNotice(context.getString(R.string.couldnt_load_tracks))
                 }
             }
             else -> action(song)
@@ -2975,7 +3031,7 @@ private fun PlayaApp(
         when {
             target.songs.isNotEmpty() -> stamp(target.songs)
             target.browseId == null ->
-                Toast.makeText(context, context.getString(R.string.no_tracks_here), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.getString(R.string.couldnt_load_tracks), Toast.LENGTH_SHORT).show()
             else -> viewModel.collectSongs(target.browseId, target.thumbnailUrl) { result ->
                 result.fold(
                     onSuccess = stamp,
@@ -3632,6 +3688,7 @@ private fun PlayaApp(
     var lastPopDirection by remember { mutableFloatStateOf(1f) }
     var isCommittingBack by remember { mutableStateOf(false) }
     var skipNextPopTransition by remember { mutableStateOf(false) }
+    var exitingDestinationKey by remember { mutableStateOf<String?>(null) }
     var previewPinnedDestination by remember { mutableStateOf<AppDestination?>(null) }
     var backCancelJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val activeMood = selectedMoodGenre
@@ -3688,7 +3745,7 @@ private fun PlayaApp(
             try {
                 progress.collect { info ->
                     backSwipeDirection = if (info.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                    val mapped = if (reducePlayerMotion) 0f else (info.progress * 0.72f).coerceIn(0f, 0.85f)
+                    val mapped = if (reducePlayerMotion) 0f else info.progress.coerceIn(0f, 1f)
                     backGestureProgress.snapTo(mapped)
                 }
             } catch (cancelled: CancellationException) {
@@ -3707,11 +3764,15 @@ private fun PlayaApp(
                 isCommittingBack = true
                 scope.launch {
                     try {
-                        val remainingMs = ((1f - backGestureProgress.value) * 210f).toInt().coerceIn(75, 210)
+                        val remainingMs = ((1f - backGestureProgress.value) * 180f).toInt().coerceIn(60, 180)
                         backGestureProgress.animateTo(
                             1f,
                             tween(durationMillis = remainingMs, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
                         )
+                        // The old page has to stay translated off-screen until
+                        // AnimatedContent drops it; without this it snapped back
+                        // to p=0 for a frame and flashed over the new page (#100).
+                        exitingDestinationKey = currentDestination.key
                         skipNextPopTransition = true
                         goBack()
                         backGestureProgress.snapTo(0f)
@@ -3752,6 +3813,16 @@ private fun PlayaApp(
             val pageBgColor = MaterialTheme.colorScheme.background
             val showPreview by remember { derivedStateOf { backGestureProgress.value > 0.001f } }
             val previewTarget = previewPinnedDestination ?: previousDestination
+            LaunchedEffect(currentDestination, exitingDestinationKey) {
+                val exiting = exitingDestinationKey
+                if (exiting != null && exiting != currentDestination.key) {
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    if (exitingDestinationKey == exiting && exiting != currentDestination.key) {
+                        exitingDestinationKey = null
+                    }
+                }
+            }
             val renderPage: @Composable (
                 destination: AppDestination,
                 barsMotion: Boolean,
@@ -4377,7 +4448,21 @@ private fun PlayaApp(
                                                             playFrom(listOf(playable), 0, source)
                                                         } else playRadio(playable, source)
                                                     },
-                                                    onFailure = { showQueueNotice(context.getString(R.string.no_tracks_here)) },
+                                                    onFailure = {
+                                                        // Matching failed (blocked catalogue, no
+                                                        // network): play the row's own song
+                                                        // rather than answering with a notice.
+                                                        val source = QueueSource(shelfTitle, PlaybackSourceType.HOME)
+                                                        if (itemSong.isSoundCloudSearchResult || itemSong.localUri != null ||
+                                                            SourceRegistry.parseTrackKey(itemSong.videoId) != null
+                                                        ) {
+                                                            playFrom(listOf(itemSong), 0, source)
+                                                        } else if (itemSong.videoId.isNotBlank()) {
+                                                            playRadio(itemSong, source)
+                                                        } else {
+                                                            showQueueNotice(context.getString(R.string.couldnt_load_tracks))
+                                                        }
+                                                    },
                                                 )
                                             }
                                         }
@@ -4400,7 +4485,7 @@ private fun PlayaApp(
                                         homeMatchJob = scope.launch {
                                             viewModel.resolveHomeSong(item).fold(
                                                 onSuccess = openSongMenu,
-                                                onFailure = { showQueueNotice(context.getString(R.string.no_tracks_here)) },
+                                                onFailure = { showQueueNotice(context.getString(R.string.couldnt_load_tracks)) },
                                             )
                                         }
                                     }
@@ -4431,6 +4516,8 @@ private fun PlayaApp(
                                 // frame loop, not collected: a flow here would
                                 // wake this composable sixty times a second.
                                 waveEnergy = { AudioEnergy.currentBass() },
+                                waveGlowColors = waveGlowColors,
+                                waveSystemAccent = systemAccent,
                                 // A station already up is a play/pause button, not a
                                 // restart: rebuilding the wave on every press threw
                                 // away the queue being listened to and took minutes
@@ -4440,6 +4527,7 @@ private fun PlayaApp(
                                     if (onStation) togglePlayPause() else startPersonalWave()
                                 },
                                 onWaveClick = startPersonalWave,
+                                isWaveStation = player.song?.isRxWaveTrack() == true,
                                 listenerName = account?.name,
                                 leadHero = false,
                                 spotifyStyle = true,
@@ -4450,13 +4538,14 @@ private fun PlayaApp(
                                         else -> R.string.home_good_evening
                                     },
                                 ).let { greeting ->
+                                    val named = account?.name?.takeIf { it.isNotBlank() }
+                                        ?.let { "$greeting, $it" } ?: greeting
                                     if (nothingStyle) {
                                         "${greetingHour.toString().padStart(2, '0')} // " +
-                                            greeting.uppercase(Locale.ROOT)
-                                    } else greeting
+                                            named.uppercase(Locale.ROOT)
+                                    } else named
                                 },
                                 homeFilterLabels = listOf(
-                                    stringResource(R.string.filter_all),
                                     stringResource(R.string.music),
                                     stringResource(R.string.playlists),
                                 ),
@@ -4523,6 +4612,7 @@ private fun PlayaApp(
                                 onSongLongPress = openSongMenu,
                                 onSongSwipe = onSongSwipe,
                                 onToggleLike = toggleLikeOf,
+                                onTogglePlayPause = togglePlayPause,
                                 // The same entry point every release's "Download
                                 // all" uses: it already drops what is saved,
                                 // asks for the two permissions, honours the
@@ -4760,7 +4850,7 @@ private fun PlayaApp(
                                                              playable,
                                                              QueueSource(searchLabel, PlaybackSourceType.SEARCH),
                                                          )
-                                                     } ?: showQueueNotice(context.getString(R.string.no_tracks_here))
+                                                     } ?: showQueueNotice(context.getString(R.string.couldnt_load_tracks))
                                                  }
                                              } else if (song.isSoundCloudSearchResult) {
                                                 showQueueNotice(context.getString(R.string.checking))
@@ -5002,10 +5092,11 @@ private fun PlayaApp(
                             Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    val p = if (slotKey == currentDestination.key) {
-                                        backGestureProgress.value.coerceIn(0f, 1f)
-                                    } else {
-                                        0f
+                                    val p = when {
+                                        skipNextPopTransition -> if (slotKey == currentDestination.key) 0f else 1f
+                                        slotKey == exitingDestinationKey -> 1f
+                                        slotKey == currentDestination.key -> backGestureProgress.value.coerceIn(0f, 1f)
+                                        else -> 0f
                                     }
                                     if (p > 0.001f) {
                                         val dir = backSwipeDirection
@@ -5015,11 +5106,11 @@ private fun PlayaApp(
                                         scaleY = shrink
                                         shape = RoundedCornerShape((22f * p).coerceAtMost(22f).dp)
                                         clip = true
-                                        shadowElevation = 20.dp.toPx() * (1f - p * 0.4f)
+                                        shadowElevation = 14.dp.toPx() * (1f - p * 0.4f)
                                     }
                                 }
                                 .drawBehind {
-                                    if (slotKey == currentDestination.key && backGestureProgress.value > 0.001f) {
+                                    if (slotKey == currentDestination.key && backGestureProgress.value > 0.001f && !skipNextPopTransition) {
                                         drawRect(pageBgColor)
                                     }
                                 },
@@ -5124,7 +5215,7 @@ private fun PlayaApp(
                             detail != null && detailActiveShelf != null -> detailActiveShelf?.title.orEmpty()
                             detail != null -> detail.title
                             selectedMoodGenre != null -> selectedMoodGenre?.title.orEmpty()
-                            else -> tabs[selectedTab].let {
+                            else -> tabs[selectedTabSlot].let {
                                 if (it.label == "Play") stringResource(R.string.listen_now) else it.label
                             }
                         }
@@ -5450,14 +5541,15 @@ private fun PlayaApp(
                 // One tab handler, whichever bar is drawing it.
                 // A tab is a fresh start: everything pushed over the old one —
                 // routes and release pages alike — goes with it.
-                val onTabSelected: (Int) -> Unit = { index ->
+                val onTabSelected: (Int) -> Unit = select@{ slot ->
+                    val tab = tabOrder.getOrNull(slot) ?: return@select
                     navigator.clear()
                     viewModel.closeMoodGenre()
-                    selectedTab = index
+                    selectedTab = tab
 
                     // Every search tab tap resets the field, focuses it, and opens
                     // the keyboard through SearchScreen's focus request.
-                    if (index == TAB_SEARCH) {
+                    if (tab == TAB_SEARCH) {
                         viewModel.onQueryChange("")
                         searchFocusRequested = true
                     }
@@ -5477,7 +5569,7 @@ private fun PlayaApp(
                     // and the pair folds together on scroll. See [GlassNavBar].
                     GlassNavBar(
                         tabs = tabs,
-                        selectedIndex = selectedTab,
+                        selectedIndex = selectedTabSlot,
                         onTabSelected = onTabSelected,
                         scrollConnection = navBarScroll,
                         song = player.song,
@@ -5540,7 +5632,7 @@ private fun PlayaApp(
                     }
                     FloatingBottomBar(
                         tabs = tabs,
-                        selectedIndex = selectedTab,
+                        selectedIndex = selectedTabSlot,
                         hazeState = hazeState,
                         onTabSelected = onTabSelected,
                     )

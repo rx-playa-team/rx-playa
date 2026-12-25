@@ -151,9 +151,13 @@ object PaxSenix {
         if (documents.isEmpty()) return parseResponse(raw)
 
         return documents.mapNotNull { document ->
+            val obj = document as? JsonObject
+            val meta = obj?.candidateMetadata()
+            if (meta != null && (meta.title.isNotBlank() || meta.artist.isNotBlank()) &&
+                !LyricsMatch.sameSong(title, artist, meta.title, meta.artist, durationMs, meta.durationMs)
+            ) return@mapNotNull null
             val lines = parseResponse(document.toString()) ?: return@mapNotNull null
-            val metadataScore = (document as? JsonObject)
-                ?.lyricCandidateScore(title, artist, durationMs) ?: 0
+            val metadataScore = meta?.score(title, artist, durationMs) ?: 0
             ParsedDocument(lines, metadataScore, durationDistance(lines, durationMs))
         }.maxWithOrNull(
             compareBy<ParsedDocument> { it.metadataScore }
@@ -175,19 +179,12 @@ object PaxSenix {
         return abs(lastTimestamp - durationMs)
     }
 
-    private fun JsonObject.lyricCandidateScore(
-        title: String,
-        artist: String,
-        durationMs: Long,
-    ): Int {
+    private fun JsonObject.candidateMetadata(): Candidate? {
         val details = this["attributes"] as? JsonObject ?: this
-        val candidate = Candidate(
-            id = firstString(ID_KEYS) ?: "",
-            title = details.firstString(TITLE_KEYS).orEmpty(),
-            artist = details.firstString(ARTIST_KEYS) ?: details.artistNames().orEmpty(),
-            durationMs = details.firstLong(DURATION_KEYS).toDurationMs(),
-        )
-        return candidate.score(title, artist, durationMs)
+        val title = details.firstString(TITLE_KEYS) ?: return null
+        val artist = details.firstString(ARTIST_KEYS) ?: details.artistNames().orEmpty()
+        val durationMs = details.firstLong(DURATION_KEYS).toDurationMs()
+        return Candidate("", title, artist, durationMs)
     }
 
     private fun bestCandidate(
@@ -197,7 +194,18 @@ object PaxSenix {
         durationMs: Long,
     ): Candidate? {
         val candidates = buildList { root.collectCandidates(this) }
-        return candidates.map { it to it.score(title, artist, durationMs) }
+        return candidates
+            .filter { candidate ->
+                LyricsMatch.sameSong(
+                    wantedTitle = title,
+                    wantedArtist = artist,
+                    candidateTitle = candidate.title,
+                    candidateArtist = candidate.artist,
+                    wantedDurationMs = durationMs,
+                    candidateDurationMs = candidate.durationMs,
+                )
+            }
+            .map { candidate -> candidate to candidate.score(title, artist, durationMs) }
             .maxByOrNull { it.second }
             ?.takeIf { it.second >= MINIMUM_MATCH_SCORE }
             ?.first

@@ -791,7 +791,11 @@ class CrossfadeController(
         tickerJob?.cancel()
         tickerJob = null
         loopBuildJob?.cancel()
+        loopBuildJob = null
         loopAlignJob?.cancel()
+        loopAlignJob = null
+        softSpeedJob?.cancel()
+        softSpeedJob = null
         loopSession?.let {
             it.outPort.disarm()
             it.inPort.disarm()
@@ -802,13 +806,19 @@ class CrossfadeController(
         releaseHold()
         listeningTo?.removeListener(listener)
         listeningTo = null
-        active().volume = 1f
+        runCatching { active().volume = 1f }
         AppSettings.smartMixInProgress.value = false
         AppSettings.smartMixBlend.value = null
         clearMixView()
         filters.open()
         filters.parkEchoes()
         onBlendHeadroom(1f)
+        phase = Phase.IDLE
+        incoming = null
+        outgoing = null
+        handedOff = false
+        queuedItemCount = 0
+        heldAtEnd = null
     }
 
     // ---- Entry points -------------------------------------------------------

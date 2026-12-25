@@ -354,8 +354,59 @@ object LyricsRepository {
      * [TtmlLyrics] knows it structurally — [withBackgroundVocals] leaves that
      * one's own split alone.
      */
-    private fun result(source: LyricsSource, lines: List<LyricLine>) =
-        Result(source, lines.withBackgroundVocals())
+    private fun result(source: LyricsSource, lines: List<LyricLine>): Result? {
+        val cleaned = lines.withBackgroundVocals().mapNotNull(::cleanLine)
+        // A result needs at least one line with actual sung words. Bracket-only
+        // section/caption markers, credits, notices and instrumental labels
+        // are not lyrics and must not make the panel claim the track has words.
+        if (cleaned.none { it.hasLyricWords() || it.background?.hasLyricWords() == true }) return null
+        return Result(source, cleaned)
+    }
+
+    private fun cleanLine(line: LyricLine): LyricLine? {
+        if (line.isGap) return line
+        if (isJunkLine(line.text)) return null
+        val background = line.background
+        val cleanedBackground = if (background != null && !isJunkLine(background.text)) background else null
+        return if (cleanedBackground === background) line else line.copy(background = cleanedBackground)
+    }
+
+    private fun LyricLine.hasLyricWords(): Boolean {
+        val text = text.trim()
+        if (text.isEmpty() || isJunkLine(text)) return false
+        if (isSectionOrCaption(text)) return false
+        return text.count { it.isLetter() } >= 2
+    }
+
+    private fun isSectionOrCaption(text: String): Boolean =
+        CAPTION_TAG.matches(text.trim()) && ANNOTATION_WORD.containsMatchIn(text)
+
+    private fun isJunkLine(raw: String): Boolean {
+        val text = raw.trim()
+        if (text.isEmpty()) return true
+        if (text.all { it in "♪♫★☆~_-–—.…\u3000 " }) return true
+        if (INSTRUMENTAL_LINE.matches(text) || PURE_MUSIC_NOTICE.containsMatchIn(text)) return true
+        if (CAPTION_TAG.matches(text) && INSTRUMENTAL_CAPTION.containsMatchIn(text)) return true
+        if (CREDIT_OR_NOTICE.containsMatchIn(text)) return true
+        if (URL_LINE.matches(text)) return true
+        return false
+    }
+
+    private val INSTRUMENTAL_LINE = Regex(
+        """(?i)^\s*[\[【(]?(instrumental|инструментал[а-яё]*|минус|纯音乐[，,]?\s*请?欣赏?|纯音乐|音乐|♪+|♫+|★+|☆+|~\.\.\.|…+)[\]】)]?\s*$""",
+    )
+    private val PURE_MUSIC_NOTICE = Regex("""纯音乐""")
+    private val CAPTION_TAG = Regex("""^\s*[\[(【].*?[\])】]\s*$""")
+    private val INSTRUMENTAL_CAPTION = Regex(
+        """(?i)\b(?:music|instrumental|applause|silence|singing|vocals?|background(?:\s+noise)?|noise|laughter|cheering|guitar\s+solo|drum\s+solo|solo)\b|музык|аплодисмент|тишин|инструментал|вокал|смех|оваци""",
+    )
+    private val ANNOTATION_WORD = Regex(
+        """(?i)\b(?:intro|outro|verse|chorus|bridge|hook|refrain|interlude|instrumental|guitar\s+solo|drum\s+solo|solo|music|applause|silence|singing|vocals?|background|noise|laughter|cheering)\b|интро|аутро|куплет|припев|бридж|проигрыш|инструментал|музык|аплодисмент|тишин|вокал|смех|оваци""",
+    )
+    private val CREDIT_OR_NOTICE = Regex(
+        """(?i)^\s*(?:текст\s+песни(?:\s*[«"“].*?[»"”])?\s*:?.*|lyrics?\s*[:\-].*|lyrics?\s+by\b.*|lyricist\s*[:\-].*|слова\s*[:\-].*|музыка\s*[:\-].*|композитор\s*[:\-].*|автор\s+слов\s*[:\-].*|аранжировк\w*\s*[:\-].*|продюсер\w*\s*[:\-].*|produced\s+by\b.*|producer\s*[:\-].*|written\s+by\b.*|composer\s*[:\-].*|mixed\s+by\b.*|mastered\s+by\b.*|recorded\s+by\b.*|arranged\s+by\b.*|vocals?\s+by\b.*|label\s*[:\-].*|distributed\s+by\b.*|copyright\b.*|©.*|℗.*|all\s+rights\s+reserved.*|provided\s+to\s+youtube\b.*|auto[-\s]?generated\s+by\s+youtube.*|you\s+might\s+also\s+like.*|embed\s*$|read\s+more\b.*|source\s*[:\-].*|источник\s*[:\-].*|genius\b.*|lyrics?\s+(?:not|is\s+not|are\s+not)\s+(?:found|available).*|no\s+lyrics.*|this\s+(?:song|track)\s+is\s+instrumental.*|инструментальная\s+композиция.*|\d+\s*contributors?)\s*$""",
+    )
+    private val URL_LINE = Regex("""(?i)^(?:https?://|www\.)\S+$""")
 
     /**
      * Longest the lookup will wait to find out which recording this is.

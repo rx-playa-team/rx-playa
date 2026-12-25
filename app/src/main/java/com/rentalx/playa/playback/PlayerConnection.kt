@@ -88,11 +88,22 @@ fun rememberMediaController(): MediaController? {
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
+        var disposed = false
         future.addListener(
-            { controller = runCatching { future.get() }.getOrNull() },
+            {
+                val connected = runCatching { future.get() }.getOrNull()
+                if (disposed) {
+                    // The composition left before the controller was ready:
+                    // release it instead of writing it into dead state.
+                    runCatching { connected?.release() }
+                } else {
+                    controller = connected
+                }
+            },
             ContextCompat.getMainExecutor(context),
         )
         onDispose {
+            disposed = true
             MediaController.releaseFuture(future)
             controller = null
         }

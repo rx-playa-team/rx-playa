@@ -210,4 +210,7 @@
     <string name="top_result">Лучший результат</string>
     <string name="artist">Исполнитель</string>
     <string name="album">Альбом</string>
+    <string name="rx_wave_tagline">Твоя волна</string>
+    <string name="rx_wave_start">Запустить волну</string>
+    <string name="rx_wave_resume">Продолжить</string>
 </resources>

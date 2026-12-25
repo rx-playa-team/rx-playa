@@ -14,6 +14,7 @@ import com.rentalx.playa.data.lyrics.toEnhancedLrc
 import com.rentalx.playa.data.lyrics.youtubeStrings
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -132,6 +133,28 @@ class ProviderLyricsTest {
             .filterNot { it.isGap }
         assertEquals(listOf("first line", "second line"), lines.map { it.text })
         assertEquals(listOf(1_000L, 2_000L), lines.map { it.timeMs })
+    }
+
+    @Test
+    fun `PaxSenix general fallback rejects a same-titled song by another artist`() {
+        val raw = """
+            {"lyrics":[
+              {"id":"wrong","trackName":"MEMPHIS","artistName":"Русский Исполнитель","duration":94,
+               "syncedLyrics":"[00:01.00]русские слова\n[00:02.00]чужой текст"},
+              {"id":"right","trackName":"MEMPHIS","artistName":"MVTRIIIX, SXNSTXRM","duration":94,
+               "syncedLyrics":"[00:01.00]first line\n[00:02.00]second line"}
+            ]}
+        """.trimIndent()
+
+        val lines = PaxSenix.parseLrcGet(raw, "MEMPHIS", "MVTRIIIX, SXNSTXRM", 94_000L)!!
+            .filterNot { it.isGap }
+        assertEquals(listOf("first line", "second line"), lines.map { it.text })
+
+        val onlyWrong = """
+            {"lyrics":[{"id":"wrong","trackName":"MEMPHIS","artistName":"Русский Исполнитель","duration":94,
+              "syncedLyrics":"[00:01.00]русские слова\n[00:02.00]чужой текст"}]}
+        """.trimIndent()
+        assertNull(PaxSenix.parseLrcGet(onlyWrong, "MEMPHIS", "MVTRIIIX, SXNSTXRM", 94_000L))
     }
 
     @Test

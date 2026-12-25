@@ -170,35 +170,24 @@ object Genius {
     ): JsonObject? {
         if (candidates.isEmpty()) return null
         val normTitle = targetTitle.lowercase(Locale.ROOT)
-        val normArtist = targetArtist.lowercase(Locale.ROOT)
 
         val scored = candidates.mapNotNull { item ->
-            val title = item["title"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: ""
-            val artist = item["artist_names"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: ""
-            var score = 0
+            val title = item["title"]?.jsonPrimitive?.contentOrNull ?: ""
+            val artist = item["artist_names"]?.jsonPrimitive?.contentOrNull ?: ""
+            // A title-only hit is how an English instrumental ends up with a
+            // same-titled Russian song: require the artist to line up too.
+            if (!LyricsMatch.sameSong(targetTitle, targetArtist, title, artist)) return@mapNotNull null
+            var score = if (title.lowercase(Locale.ROOT) == normTitle) 50 else 25
+            score += 40
 
-            val titleMatches = normTitle.isNotBlank() && (title == normTitle || title.contains(normTitle) || normTitle.contains(title))
-            val artistMatches = normArtist.isNotBlank() && (artist == normArtist || artist.contains(normArtist) || normArtist.contains(artist))
-
-            if (!titleMatches && !artistMatches) return@mapNotNull null
-
-            if (title == normTitle) score += 50
-            else if (titleMatches) score += 25
-
-            if (artistMatches) {
-                if (artist == normArtist) score += 40
-                else score += 20
-            }
-
-            // Penalize translations / instrumentals / reviews unless specifically requested
+            // Penalize translations / reviews unless specifically requested
             val path = item["path"]?.jsonPrimitive?.contentOrNull ?: ""
             if (path.contains("translation", ignoreCase = true) && !normTitle.contains("translation")) score -= 30
             if (path.contains("türkçe", ignoreCase = true) || path.contains("polskie-tlumaczenie", ignoreCase = true)) score -= 40
             if (path.contains("tracklist", ignoreCase = true) || path.contains("album-art", ignoreCase = true)) score -= 50
 
             if (score <= 0) return@mapNotNull null
-
-            Pair(item, score)
+            item to score
         }
         return scored.maxByOrNull { it.second }?.first
     }

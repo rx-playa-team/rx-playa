@@ -79,6 +79,7 @@ internal class PersonalizedHome(
     private var localJob: Job? = null
     private var renderJob: Job? = null
     private var recommendationJob: Job? = null
+    private var playlistJob: Job? = null
     private var metadataJob: Job? = null
     private var pollingJob: Job? = null
     private var localSignals = emptyList<TasteSignal>()
@@ -88,6 +89,7 @@ internal class PersonalizedHome(
     private var libraryOwner: String? = null
     private val knownSongs = mutableMapOf<String, Song>()
     private var recommendations = emptyMap<HomeSource, List<TasteTrack>>()
+    private var playlistRows = emptyList<ShelfItem>()
     private var recommendationKey: String? = null
     private val lastRemoteAttemptMs = mutableMapOf<HomeSource, Long>()
     private val lastRemoteSuccessMs = mutableMapOf<HomeSource, Long>()
@@ -274,7 +276,7 @@ internal class PersonalizedHome(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            Result.failure(IOException(context.getString(R.string.no_tracks_here)))
+            Result.failure(IOException(context.getString(R.string.couldnt_load_tracks)))
         }
     }
 
@@ -454,6 +456,7 @@ internal class PersonalizedHome(
         val pending = loading.toSet()
         val failed = unavailable.toSet()
         val recommendationRows = recommendations.toMap()
+        val playlistRowsNow = playlistRows
         val activeRecommendationKey = recommendationKey
         val collectionRows = localCollections.toList()
         val libraryCards = if (libraryOwner == youtubeAccount.value && libraryOwner != null) {
@@ -482,6 +485,7 @@ internal class PersonalizedHome(
                         recommendationRows.takeIf { digest == activeRecommendationKey }.orEmpty(),
                         collectionRows,
                         libraryCards,
+                        playlistRowsNow,
                     ),
                     digest,
                 )
@@ -489,8 +493,10 @@ internal class PersonalizedHome(
             if (nextRevision != revision || accounts != snapshots.accountSnapshot()) return@launch
             if (key != recommendationKey) {
                 recommendationJob?.cancel()
+                playlistJob?.cancel()
                 recommendationKey = key
                 recommendations = emptyMap()
+                playlistRows = emptyList()
             }
             emit(PersonalizedHomeState(profile, shelves, accounts, pending, failed, nextRevision))
             if (visible && pending.none { it in REMOTE_SOURCES } && profile.artists.isNotEmpty() &&
@@ -498,6 +504,32 @@ internal class PersonalizedHome(
             ) {
                 loadRecommendations(profile, key)
             }
+            if (visible && pending.none { it in REMOTE_SOURCES } && profile.artists.isNotEmpty() &&
+                playlistJob?.isActive != true && playlistRows.isEmpty()
+            ) {
+                loadPlaylistRecommendations(profile, key)
+            }
+        }
+    }
+
+    /** Playlist picks built from the listener's top artists, replacing generic hits shelves. */
+    private fun loadPlaylistRecommendations(profile: TasteProfile, key: String) {
+        if (!visible) return
+        val artists = profile.artists.take(3).map { it.artist.name }
+        if (artists.isEmpty()) return
+        playlistJob = scope.launch {
+            val rows = try {
+                withTimeoutOrNull(PLAYLIST_RECOMMENDATION_BUDGET_MS) {
+                    providers.playlistRecommendations(artists)
+                }.orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (!visible || key != recommendationKey) return@launch
+            playlistRows = rows
+            rebuild()
         }
     }
 
@@ -555,13 +587,16 @@ internal class PersonalizedHome(
         recommendationRows: Map<HomeSource, List<TasteTrack>>,
         localCollectionRows: List<HomeShelf>,
         libraryCards: List<ShelfItem>,
+        playlistRows: List<ShelfItem>,
     ): List<HomeShelf> {
         val sections = mutableListOf<HomeShelf>()
-        val likedSongs = profile.tracks.filter { it.liked }.map { it.song }
-        fun isLiked(song: Song): Boolean = likedSongs.any { TasteProfiles.sameRecording(it, song) }
-        val candidates = recommendationRows.values.flatten()
+        // Listened and liked tracks belong on the home page: the feed is what
+        // the listener plays, not only what the providers found today. Profile
+        // tracks ride along with fresh recommendations and rank by the same
+        // taste score.
+        val candidates = (recommendationRows.values.flatten() + profile.tracks.take(PROFILE_CANDIDATE_LIMIT))
             .filterNot { isUnwantedWaveUpload(it.song) }
-            .filterNot { isLiked(it.song) }
+            .filterNot { it.song.isVideo }
         val strictRanked = TasteProfiles.rankCandidates(profile, candidates, requireAffinity = true)
         // A strict affinity pass can empty the page when the providers answer
         // with neighbouring artists. An empty home is worse than a broader one,
@@ -570,7 +605,6 @@ internal class PersonalizedHome(
             if (candidates.isEmpty()) emptyList() else TasteProfiles.rankCandidates(profile, candidates)
         })
             .filterNot { isUnwantedWaveUpload(it.song) }
-            .filterNot { it.liked || isLiked(it.song) }
         fun varied(items: List<TasteTrack>, max: Int, perArtist: Int = 4): List<TasteTrack> {
             val per = HashMap<String, Int>()
             val out = ArrayList<TasteTrack>(max)
@@ -590,6 +624,12 @@ internal class PersonalizedHome(
             val recentLikes = profile.recentLikes.filterNot { isUnwantedWaveUpload(it.song) }.take(24)
             if (recentLikes.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_recent_likes),
                 recentLikes.map(::card))
+            if (playlistRows.isNotEmpty()) {
+                sections += HomeShelf(
+                    context.getString(R.string.shelf_featured_playlists_for_you),
+                    playlistRows,
+                )
+            }
             profile.artists.take(3).forEach { artist ->
                 val songs = ranked.filter { TrackMatcher.sharesArtist(artist.artist.name, it.song.artist) }.take(16)
                 if (songs.isNotEmpty()) sections += HomeShelf(context.getString(R.string.personalized_artist_format,
@@ -605,7 +645,18 @@ internal class PersonalizedHome(
             snapshot.values.flatMap { it.collections }.flatMap { it.items } + libraryCards)
             .distinctBy { it.browseId ?: "${it.title}\u0000${it.subtitle}" }
         if (collections.isNotEmpty()) sections += HomeShelf(context.getString(R.string.playlists), collections)
-        return sections
+        // One card per recording/collection across all home shelves: artist
+        // and source rows are subsets of "For you", and repeating them reads
+        // as the same dozen songs on the whole page.
+        val seen = HashSet<String>()
+        val deduped = ArrayList<HomeShelf>(sections.size)
+        sections.forEach { shelf ->
+            val kept = shelf.items.filter { item ->
+                seen.add(item.videoId ?: item.browseId ?: "${item.title}\u0000${item.subtitle}")
+            }
+            if (kept.isNotEmpty()) deduped += shelf.copy(items = kept)
+        }
+        return deduped
     }
 
     private fun card(track: TasteTrack) = ShelfItem(track.song.title, track.song.artist, track.song.thumbnailUrl,
@@ -677,5 +728,7 @@ internal class PersonalizedHome(
         const val REMOTE_REFRESH_INTERVAL_MS = 15 * 60_000L
         const val SOURCE_RECOMMENDATION_BUDGET_MS = 7_000L
         const val ARTIST_RECOMMENDATION_TIMEOUT_MS = 5_000L
+        const val PLAYLIST_RECOMMENDATION_BUDGET_MS = 10_000L
+        const val PROFILE_CANDIDATE_LIMIT = 240
     }
 }

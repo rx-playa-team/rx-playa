@@ -4,6 +4,7 @@ import com.rentalx.playa.data.TrackLog
 import com.rentalx.playa.data.YtMusicRepository
 import com.rentalx.playa.data.importing.ExternalPlaylistTrack
 import com.rentalx.playa.data.model.ArtistRef
+import com.rentalx.playa.data.model.BrowseType
 import com.rentalx.playa.data.model.HomeShelf
 import com.rentalx.playa.data.model.HomeSource
 import com.rentalx.playa.data.model.SearchFilter
@@ -26,7 +27,9 @@ import com.rentalx.playa.data.spotify.toSourceSong
 import com.rentalx.playa.data.yandex.YandexMusicApi
 import com.rentalx.playa.data.yandex.YandexMusicApiException
 import com.rentalx.playa.data.yandex.YandexMusicPlaylistTrack
+import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.isUnwantedWaveUpload
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -192,6 +195,53 @@ internal class PersonalizationProviders {
             .map {
             TasteTrack(it, setOf(source), 0.0, false, null, Int.MAX_VALUE, 0, null, matching)
         }
+    }
+
+    /**
+     * Playlists built from the listener's top artists' catalogues, instead of
+     * the generic "all hits" shelves. Interleaved across artists so one act
+     * cannot fill the whole row; neural-slop playlists are dropped here.
+     */
+    suspend fun playlistRecommendations(artists: List<String>): List<ShelfItem> = coroutineScope {
+        val tops = artists.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(3)
+        if (tops.isEmpty()) return@coroutineScope emptyList()
+        val batches = tops.map { artist ->
+            async {
+                try {
+                    withTimeoutOrNull(6_000L) {
+                        YtMusicRepository.search(artist, SearchFilter.PLAYLISTS)
+                    }?.getOrNull().orEmpty()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }.awaitAll()
+        val out = ArrayList<ShelfItem>(12)
+        val seen = HashSet<String>()
+        val maxLen = batches.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until maxLen) {
+            if (out.size >= 12) break
+            for (batch in batches) {
+                if (out.size >= 12) break
+                val item = (batch.getOrNull(i) as? SearchResult.Browse)?.item ?: continue
+                if (item.type != BrowseType.PLAYLIST) continue
+                if (!seen.add(item.browseId)) continue
+                if (PersonalWavePlanner.isAiGeneratedText(item.title) ||
+                    PersonalWavePlanner.isAiGeneratedText(item.subtitle)
+                ) continue
+                out += ShelfItem(
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    thumbnailUrl = item.thumbnailUrl,
+                    videoId = null,
+                    browseId = item.browseId,
+                    sources = setOf(HomeSource.YOUTUBE),
+                )
+            }
+        }
+        out
     }
 }
 

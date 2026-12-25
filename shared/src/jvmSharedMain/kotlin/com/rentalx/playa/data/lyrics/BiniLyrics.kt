@@ -76,7 +76,28 @@ object BiniLyrics {
         val body = lyricsGet(url.toString()) ?: return@withContext null
         val response = runCatching { lyricsJson.decodeFromString<Response>(body) }.getOrNull()
             ?: return@withContext null
-        response.results?.firstOrNull()
+        val hits = response.results.orEmpty()
+        if (!isrc.isNullOrBlank()) {
+            return@withContext hits.firstOrNull { it.isrc.equals(isrc, ignoreCase = true) } ?: hits.firstOrNull()
+        }
+        // The search is a free-text one: only accept a hit whose own title,
+        // artist and duration match the playing track, and prefer the closest
+        // duration. A wrong ISRC would poison every downstream provider too.
+        return@withContext hits
+            .filter { hit ->
+                LyricsMatch.sameSong(
+                    wantedTitle = title,
+                    wantedArtist = artist,
+                    candidateTitle = hit.trackName,
+                    candidateArtist = hit.artistName,
+                    wantedDurationMs = durationMs,
+                    candidateDurationMs = (hit.duration ?: 0).toLong() * 1000L,
+                )
+            }
+            .minByOrNull { hit ->
+                if (durationMs <= 0L || hit.duration == null) Long.MAX_VALUE
+                else kotlin.math.abs(durationMs - hit.duration * 1000L)
+            }
     }
 
     /**

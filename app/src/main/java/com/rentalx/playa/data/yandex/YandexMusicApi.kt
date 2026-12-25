@@ -380,6 +380,33 @@ class YandexMusicApi internal constructor(
     }
 
     /**
+     * Tracks Yandex Music considers similar to [trackId].
+     *
+     * Unlike an artist-name search, this follows the catalogue's own
+     * recording-level similarity graph, so a niche or split credit still
+     * yields music that belongs next to the seed instead of whatever else
+     * that artist happened to release.
+     */
+    suspend fun similarTracks(token: String, trackId: String): List<YandexMusicPlaylistTrack> {
+        val url = baseUrl.newBuilder()
+            .addPathSegment("tracks")
+            .addPathSegment(trackId)
+            .addPathSegment("similar")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "OAuth $token")
+            .header("X-Yandex-Music-Client", CLIENT_HEADER)
+            .header("Accept-Language", "ru")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val result = execute(request).resultObject()
+        return result.arrayAt("similarTracks", "similar_tracks").orEmpty()
+            .mapNotNull { (it as? JsonObject)?.toImportTrack() }
+    }
+
+    /**
      * Catalogue search without an account.
      *
      * The public API answers `/search` and `/playlist/{uuid}` for anonymous

@@ -36,28 +36,58 @@ object LrcLib {
             val cleanArtist = artist.clean()
             val seconds = (durationMs / 1000).toInt()
 
-            val exact = runCatching { exactMatch(cleanTitle, cleanArtist, seconds) }.getOrNull()
-            val synced = exact ?: runCatching { bestSearchHit(cleanTitle, cleanArtist, seconds) }
-                .getOrNull()
+            val exact = runCatching {
+                exactMatch(cleanTitle, cleanArtist, seconds, title, artist, durationMs)
+            }.getOrNull()
+            val synced = exact ?: runCatching {
+                bestSearchHit(cleanTitle, cleanArtist, seconds, title, artist, durationMs)
+            }.getOrNull()
             synced?.let(::parseLrc)?.takeIf { it.isNotEmpty() }
         }
 
-    private fun exactMatch(title: String, artist: String, seconds: Int): String? {
+    private fun exactMatch(
+        title: String,
+        artist: String,
+        seconds: Int,
+        fullTitle: String,
+        fullArtist: String,
+        durationMs: Long,
+    ): String? {
         val url = "$BASE/get".toHttpUrl().newBuilder()
             .addQueryParameter("track_name", title)
             .addQueryParameter("artist_name", artist)
             .addQueryParameter("duration", seconds.toString())
             .build()
         val body = get(url.toString()) ?: return null
-        return (json.parseToJsonElement(body) as? JsonObject)
-            ?.get("syncedLyrics")?.jsonPrimitive?.contentOrNull
+        val obj = json.parseToJsonElement(body) as? JsonObject ?: return null
+        val hitTitle = obj["trackName"]?.jsonPrimitive?.contentOrNull
+        val hitArtist = obj["artistName"]?.jsonPrimitive?.contentOrNull
+        val hitDuration = obj["duration"]?.jsonPrimitive?.doubleOrNull
+        if (!hitTitle.isNullOrBlank() && !hitArtist.isNullOrBlank() &&
+            !LyricsMatch.sameSong(
+                fullTitle,
+                fullArtist,
+                hitTitle,
+                hitArtist,
+                durationMs,
+                ((hitDuration ?: seconds.toDouble()) * 1000.0).toLong(),
+            )
+        ) return null
+        return obj["syncedLyrics"]?.jsonPrimitive?.contentOrNull
     }
 
     /**
      * Fuzzy fallback. Prefers whichever hit is closest in length to what we're
      * actually playing — same song, different edit, would drift otherwise.
      */
-    private fun bestSearchHit(title: String, artist: String, seconds: Int): String? {
+    private fun bestSearchHit(
+        title: String,
+        artist: String,
+        seconds: Int,
+        fullTitle: String,
+        fullArtist: String,
+        durationMs: Long,
+    ): String? {
         val url = "$BASE/search".toHttpUrl().newBuilder()
             .addQueryParameter("track_name", title)
             .addQueryParameter("artist_name", artist)
@@ -65,7 +95,20 @@ object LrcLib {
         val body = get(url.toString()) ?: return null
         val hits = json.parseToJsonElement(body) as? JsonArray ?: return null
         return hits.mapNotNull { it as? JsonObject }
-            .filter { it["syncedLyrics"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true }
+            .filter { hit ->
+                val hitTitle = hit["trackName"]?.jsonPrimitive?.contentOrNull
+                val hitArtist = hit["artistName"]?.jsonPrimitive?.contentOrNull
+                val hitDuration = hit["duration"]?.jsonPrimitive?.doubleOrNull
+                val synced = hit["syncedLyrics"]?.jsonPrimitive?.contentOrNull
+                !synced.isNullOrBlank() && LyricsMatch.sameSong(
+                    fullTitle,
+                    fullArtist,
+                    hitTitle,
+                    hitArtist,
+                    durationMs,
+                    ((hitDuration ?: 0.0) * 1000.0).toLong(),
+                )
+            }
             .minByOrNull {
                 val d = it["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
                 abs(d - seconds)

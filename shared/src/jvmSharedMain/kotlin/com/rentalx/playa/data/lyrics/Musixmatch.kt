@@ -71,7 +71,18 @@ object Musixmatch {
 
     private suspend fun bestTrack(title: String, artist: String, seconds: Int): Track? {
         val tracks = searchTrack(title, artist) ?: return null
-        return tracks.maxByOrNull { score(it, title, artist, seconds) }
+        return tracks
+            .filter { track ->
+                LyricsMatch.sameSong(
+                    wantedTitle = title,
+                    wantedArtist = artist,
+                    candidateTitle = track.trackName,
+                    candidateArtist = track.artistName,
+                    wantedDurationMs = seconds * 1000L,
+                    candidateDurationMs = (track.trackLength ?: 0).toLong() * 1000L,
+                )
+            }
+            .maxByOrNull { score(it, title, artist, seconds) }
     }
 
     private fun score(track: Track, title: String, artist: String, seconds: Int): Double {

@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.rentalx.playa.ui.components.longPressMenuClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -146,7 +148,6 @@ private const val RECENT_TRACKS_PER_COLUMN = 4
 private const val SPOTIFY_QUICK_ITEMS = 6
 
 private val ChipPillShape = RoundedCornerShape(50)
-private val WavePlateShape = RoundedCornerShape(28.dp)
 private val QuickPlaceholderShape = RoundedCornerShape(8.dp)
 private val QuickCardShape = RoundedCornerShape(16.dp)
 private val RowArtShape = RoundedCornerShape(7.dp)
@@ -162,11 +163,63 @@ private fun SpotifyHomeHeader(
     personalizationHint: String? = null,
     waveLabel: String? = null,
     waveStatus: String? = null,
+    waveArtwork: String? = null,
+    waveGlowColors: List<Color> = emptyList(),
+    waveSystemAccent: Color? = null,
     waveEnergy: () -> Float = { 0f },
     isPlaying: Boolean = false,
+    isWaveStation: Boolean = isPlaying,
     onWaveToggle: (() -> Unit)? = null,
     onWaveClick: (() -> Unit)? = null,
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val rawAccent = waveSystemAccent?.takeIf { it != Color.Unspecified } ?: scheme.primary
+    val dark = scheme.onBackground.luminance() > 0.5f
+    val neon = when {
+        dark && rawAccent.luminance() < 0.34f -> lerp(rawAccent, Color.White, 0.52f)
+        dark -> lerp(rawAccent, Color.White, 0.08f)
+        !dark && rawAccent.luminance() > 0.78f -> lerp(rawAccent, Color.Black, 0.28f)
+        else -> rawAccent
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                // A gentle system-accent neon wash at the top of Home. The
+                // vertical pass starts and ends transparent so it never cuts a
+                // visible rectangle into the page; the off-screen glow on the
+                // right sits wholly inside the header's height.
+                val washHeight = size.height * 0.9f
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            neon.copy(alpha = if (dark) 0.11f else 0.08f),
+                            neon.copy(alpha = 0.025f),
+                            Color.Transparent,
+                        ),
+                        startY = 0f,
+                        endY = washHeight,
+                    ),
+                    size = Size(size.width, washHeight),
+                )
+                val glowRadius = minOf(size.width * 0.42f, size.height * 0.42f)
+                val glowCenter = Offset(size.width * 1.02f, size.height * 0.48f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            neon.copy(alpha = if (dark) 0.24f else 0.17f),
+                            neon.copy(alpha = 0.07f),
+                            Color.Transparent,
+                        ),
+                        center = glowCenter,
+                        radius = glowRadius,
+                    ),
+                    radius = glowRadius,
+                    center = glowCenter,
+                )
+            },
+    ) {
     Column(
         Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp),
     ) {
@@ -174,10 +227,26 @@ private fun SpotifyHomeHeader(
             text = title,
             style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.W800),
             color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = PAGE_GUTTER),
         )
+        if (!waveLabel.isNullOrBlank() && onWaveClick != null) {
+            Spacer(Modifier.height(14.dp))
+            RxWaveHero(
+                label = waveLabel,
+                status = waveStatus,
+                artworkUrl = waveArtwork,
+                glowColors = waveGlowColors,
+                systemAccent = waveSystemAccent,
+                onStart = onWaveClick,
+                onToggle = onWaveToggle,
+                isWavePlaying = isPlaying,
+                isWaveStation = isWaveStation,
+                energy = waveEnergy,
+                modifier = Modifier.padding(horizontal = PAGE_GUTTER),
+            )
+        }
         if (!personalizationHint.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -189,464 +258,189 @@ private fun SpotifyHomeHeader(
                 modifier = Modifier.padding(horizontal = PAGE_GUTTER),
             )
         }
-        if (!waveLabel.isNullOrBlank() && onWaveClick != null) {
-            Spacer(Modifier.height(12.dp))
-            Box(Modifier.padding(horizontal = PAGE_GUTTER)) {
-                RxWavePill(
-                    label = waveLabel,
-                    status = waveStatus,
-                    onClick = onWaveClick,
-                    isPlaying = isPlaying,
-                    onToggle = onWaveToggle,
-                    energy = waveEnergy,
-                )
-            }
-        }
         if (labels.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 itemsIndexed(labels) { index, label ->
                     val active = index == selected
-                    // The chip used to change colour in one frame, which reads as
-                    // a jump next to a page that eases everywhere else. Two
-                    // surfaces, no layout: the crossfade costs a colour
-                    // animation and nothing else.
-                    val chipColor by animateColorAsState(
-                        targetValue = if (active) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant,
+                    val content by animateColorAsState(
+                        targetValue = if (active) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                        },
                         animationSpec = tween(180),
-                        label = "chipColor",
+                        label = "tabColor",
                     )
-                    val chipContent by animateColorAsState(
-                        targetValue = if (active) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = tween(180),
-                        label = "chipContent",
-                    )
-                    Surface(
-                        onClick = { onSelected(index) },
-                        shape = ChipPillShape,
-                        color = chipColor,
-                        contentColor = chipContent,
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
+                    Column(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelected(index) },
                             )
-                        }
+                            .padding(top = 10.dp, bottom = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = if (active) FontWeight.W700 else FontWeight.W500,
+                            ),
+                            color = content,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            Modifier
+                                .width(18.dp)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(if (active) MaterialTheme.colorScheme.onBackground else Color.Transparent),
+                        )
                     }
                 }
             }
         }
     }
-}
-
-/** How tall the station's plate is. */
-private val WAVE_PLATE_HEIGHT = 92.dp
-
-/** Layers of contour drawn across the plate. Three reads as depth. */
-private const val WAVE_CONTOURS = 3
-
-/** Segments per contour. More than this is invisible at any phone's width. */
-private const val WAVE_SEGMENTS = 44
-
-/** One full turn, for phase that is kept in radians. */
-private val TWO_PI = 2f * PI.toFloat()
-
-/** Radians a second the field drifts at with nothing playing. */
-private const val IDLE_SPEED = 0.6f
-
-/**
- * The station's plate: the one surface on the feed that moves to the music.
- *
- * The plate itself is fixed on purpose — an earlier version swelled as a whole
- * on every kick, and a card that changes size under the thumb reads as a layout
- * glitch rather than as energy. What moves is the contour field inside it, and
- * the glow around the strokes.
- *
- * Drawn from one [Canvas]: nothing that changes per frame leaves the draw
- * phase, so a frame costs four short sine contours, eight strokes and no
- * recomposition. Nothing here is a blur, a shadow or a filter — those are the
- * per-frame costs that put a weak phone on its knees. The bloom is the old
- * trick of a wide faint stroke under a thin bright one.
- *
- * [energy] is the bass the listener is hearing, read off the audio thread on
- * this frame — see `AudioEnergy`. The envelope is applied here, in seconds
- * rather than frames, so a phone that drops to 30 fps keeps the same attack
- * instead of drawing half as much of it. With nothing playing the field drifts
- * slowly; with reduced motion it does not move at all.
- *
- * The loop stops when the app is not on screen ([rememberIsForeground]) or the
- * plate is not composed at all — scrolled out of the feed, its item is disposed.
- */
-@Composable
-private fun RxWavePill(
-    label: String,
-    status: String?,
-    onClick: () -> Unit,
-    isPlaying: Boolean,
-    onToggle: (() -> Unit)?,
-    energy: () -> Float,
-) {
-    val reduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
-    val foreground = rememberIsForeground()
-    val scrolling = LocalArtworkScrolling.current
-    // Float states rather than an Animatable: these are written once a frame and
-    // read only in the draw block below.
-    val phase = remember { mutableFloatStateOf(0f) }
-    val beat = remember { mutableFloatStateOf(0f) }
-    // Where the accent's light is on its way across the plate, 0 to 1.
-    val sweep = remember { mutableFloatStateOf(0f) }
-    val scheme = MaterialTheme.colorScheme
-    val ink = scheme.onPrimary
-    // Strokes are made once: a Stroke is an object, and building eight of them
-    // every frame is garbage for no reason.
-    val density = LocalDensity.current
-    val glowStroke = remember(density) {
-        Stroke(with(density) { 7.dp.toPx() }, cap = StrokeCap.Round)
-    }
-    val coreStrokes = remember(density) {
-        List(WAVE_CONTOURS) { layer ->
-            Stroke(with(density) { (2.3f - layer * 0.3f).dp.toPx() }, cap = StrokeCap.Round)
-        }
-    }
-    val path = remember { Path() }
-    val sheen = remember(ink) {
-        Brush.verticalGradient(listOf(ink.copy(alpha = 0.10f), Color.Transparent))
-    }
-    val shimmerStops = remember(ink) {
-        arrayOf(
-            0f to Color.Transparent,
-            0.5f to ink.copy(alpha = 0.16f),
-            1f to Color.Transparent,
-        )
-    }
-
-    LaunchedEffect(reduceMotion, foreground, isPlaying) {
-        if (reduceMotion || !foreground) {
-            beat.floatValue = 0f
-            return@LaunchedEffect
-        }
-        // Only tick frames while the station is actively playing or decaying back
-        // to rest; idling forever at 120Hz redraws Paths and invalidates Liquid Glass
-        // backdrop captures every frame for zero benefit. Also pause ticks while
-        // the feed is actively scrolling.
-        var last = 0L
-        while (isPlaying || beat.floatValue > 0.002f) {
-            withFrameNanos { now ->
-                if (scrolling()) {
-                    last = now
-                    return@withFrameNanos
-                }
-                val dt = if (last == 0L) {
-                    1f / 60f
-                } else {
-                    ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                }
-                last = now
-                val raw = if (isPlaying) energy().coerceIn(0f, 1f) else 0f
-                val current = beat.floatValue
-                beat.floatValue = if (raw > current) {
-                    current + (raw - current) * (1f - exp(-dt * 140f))
-                } else {
-                    current * exp(-dt * 10f)
-                }
-                phase.floatValue = (
-                    phase.floatValue + dt * (IDLE_SPEED + 4.2f * beat.floatValue)
-                    ) % TWO_PI
-                sweep.floatValue = (
-                    sweep.floatValue + dt * (0.16f + 0.12f * beat.floatValue)
-                    ) % 1f
-            }
-        }
-        beat.floatValue = 0f
-    }
-
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(WAVE_PLATE_HEIGHT)
-            // Accent light around the plate rather than a drop shadow: three
-            // faint rings in the theme's own primary, breathing with the beat,
-            // drawn before the clip so they read as the plate glowing instead
-            // of as a border. Only the alpha changes per frame, so a frame
-            // costs three rounded rects, not a blur.
-            .drawBehind {
-                val b = beat.floatValue
-                val radius = with(density) { 28.dp.toPx() }
-                repeat(3) { ring ->
-                    val grow = (ring + 1) * with(density) { 5.dp.toPx() }
-                    drawRoundRect(
-                        color = scheme.primary.copy(
-                            alpha = (0.13f - ring * 0.035f) * (0.55f + 0.7f * b),
-                        ),
-                        topLeft = Offset(-grow, -grow),
-                        size = Size(size.width + grow * 2, size.height + grow * 2),
-                        cornerRadius = CornerRadius(radius + grow),
-                    )
-                }
-            }
-            .clip(WavePlateShape)
-            .background(
-                // Four stops instead of three, and the mixes are shallower: the
-                // plate should read as one lit surface with the accent running
-                // through it, not as two bands meeting in the middle.
-                Brush.horizontalGradient(
-                    listOf(
-                        lerp(scheme.primary, scheme.secondary, 0.10f),
-                        scheme.primary,
-                        lerp(scheme.primary, scheme.secondary, 0.34f),
-                        lerp(scheme.primary, scheme.tertiary, 0.22f),
-                        lerp(scheme.primary, scheme.secondary, 0.12f),
-                    ),
-                ),
-            )
-            .clickable(onClick = onClick),
-    ) {
-        Canvas(Modifier.matchParentSize()) {
-            // Static light: a sheen down from the top edge, drawn from a brush
-            // made in composition, so it costs one rect a frame.
-            drawRect(brush = sheen)
-
-            // The accent's shimmer: one soft diagonal band of light crossing the
-            // plate, gone at both edges of its own fade so it never reads as a
-            // stripe with a start and an end. One rect and one gradient.
-            val band = size.width * 0.55f
-            val travel = -band + (size.width + band * 2f) * sweep.floatValue
-            drawRect(
-                brush = Brush.linearGradient(
-                    colorStops = shimmerStops,
-                    start = Offset(travel - band, -size.height * 0.4f),
-                    end = Offset(travel + band, size.height * 1.4f),
-                ),
-            )
-
-            val b = beat.floatValue
-            val p = phase.floatValue
-            val height = size.height
-            val width = size.width
-            repeat(WAVE_CONTOURS) { layer ->
-                val depth = layer / (WAVE_CONTOURS - 1f)
-                val baseline = height * (0.62f + 0.12f * layer)
-                // The bass drives the amplitude continuously — no threshold, no
-                // per-bin value, so there is nothing to flicker between two
-                // states. Quiet tracks keep about a third of the height.
-                val amplitude = height * (0.085f - 0.018f * depth) * (0.35f + 1.3f * b)
-                // Neighbouring layers travel opposite ways, which is what makes
-                // the field read as layered energy rather than as one sine.
-                val direction = if (layer % 2 == 0) 1f else -1f
-                path.reset()
-                var i = 0
-                while (i <= WAVE_SEGMENTS) {
-                    val t = i / WAVE_SEGMENTS.toFloat()
-                    val x = width * t
-                    // Both temporal multiples are whole turns: two forward and
-                    // three back. A fractional one (3.4) is a jump of -0.4 of a
-                    // turn every time the wrapped phase comes round, which is
-                    // the other half of why the waves used to twitch.
-                    val swell = sin(
-                        t * TWO_PI * 1.15f + direction * p * 2f + layer * 0.9f,
-                    )
-                    val chop = sin(
-                        t * TWO_PI * 2.7f - direction * p * 3f + layer * 1.7f,
-                    ) * 0.28f
-                    // Tapered to nothing at both edges, so the field grows out
-                    // of the plate instead of being cut off by it.
-                    val edge = sin(PI.toFloat() * t).pow(0.7f)
-                    val y = baseline + (swell + chop) * amplitude * edge
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    i++
-                }
-                // Bloom, then the line itself. Both follow the same continuous
-                // level, so a beat brightens the plate without a flash on/off.
-                drawPath(
-                    path = path,
-                    color = ink.copy(alpha = 0.05f + 0.16f * b),
-                    style = glowStroke,
-                )
-                drawPath(
-                    path = path,
-                    color = ink.copy(alpha = 0.26f + 0.34f * b - depth * 0.06f),
-                    style = coreStrokes[layer],
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 12.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // The mark sits first and close to the edge, glowing faintly in the
-            // accent's own light: a halo behind the artwork rather than a tint
-            // on it, so the logo stays legible on the plate's gradient.
-            Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.matchParentSize()) {
-                    val glow = 0.30f + 0.35f * beat.floatValue
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ink.copy(alpha = glow * 0.5f), Color.Transparent),
-                            center = center,
-                            radius = size.minDimension * 0.62f,
-                        ),
-                        radius = size.minDimension * 0.62f,
-                    )
-                }
-                // The artwork is trimmed to its ink, so this size is the sign
-                // itself and not a canvas with margins around it.
-                Icon(
-                    painter = painterResource(Res.drawable.ic_rx_mark),
-                    contentDescription = null,
-                    tint = ink.copy(alpha = 0.92f),
-                    modifier = Modifier.size(48.dp),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.W800),
-                    color = ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!status.isNullOrBlank()) {
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ink.copy(alpha = 0.74f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(ink.copy(alpha = 0.18f))
-                    .clickable { onToggle?.invoke() ?: onClick() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = stringResource(
-                        if (isPlaying) Res.string.pause else Res.string.play,
-                    ),
-                    tint = ink,
-                    modifier = Modifier.size(23.dp),
-                )
-            }
-        }
     }
 }
 
-/**
- * The same footprint as a six-item quick grid, drawn while the feed resolves.
- *
- * It exists so the first shelf below it does not start under the greeting and
- * then jump downwards once the real tiles arrive - the most visible shift on a
- * cold start.
- */
+/** The same footprint as the quick poster rail, drawn while the feed resolves. */
 @Composable
-private fun SpotifyQuickGridPlaceholder() {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+private fun SpotifyPosterRailPlaceholder() {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         repeat(3) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                repeat(2) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(72.dp)
-                            .clip(QuickCardShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                    )
-                }
+            Column(Modifier.width(132.dp)) {
+                Box(
+                    Modifier
+                        .size(132.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.8f)
+                        .height(12.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+                Spacer(Modifier.height(5.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.55f)
+                        .height(10.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
             }
         }
     }
 }
 
+/**
+ * The quick picks as a minimal poster rail: square artwork, title and artist
+ * under it, no boxes around the rows. Replaces the old two-column tile grid.
+ */
 @Composable
-private fun SpotifyQuickGrid(
+private fun SpotifyPosterRail(
     items: List<Pair<ShelfItem, String>>,
+    currentSong: Song?,
+    isPlaying: Boolean,
     onClick: (ShelfItem, String) -> Unit,
     onLongPress: ((ShelfItem) -> Unit)?,
 ) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val playing = remember(items, currentSong) {
+        items.map { it.first }.playingItemMatcher(currentSong)
+    }
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
     ) {
-        val pairs = remember(items) { items.chunked(2) }
-        pairs.forEach { pair ->
-            // Intrinsic height, and every card fills it: the two tiles of a row
-            // hold different numbers of lines, and left to themselves they
-            // ended at different heights with the images sitting off-centre.
-            // A fixed height, not IntrinsicSize: an intrinsic pass inside a
-            // LazyColumn item measured the grid before its parent settled, and
-            // the tiles drew at the wrong size until a scroll recomposed them.
-            Row(
-                Modifier.fillMaxWidth().height(72.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        itemsIndexed(
+            items,
+            key = { index, (item, _) ->
+                item.videoId ?: item.browseId ?: "${item.title}:${item.subtitle}:$index"
+            },
+        ) { _, (item, shelf) ->
+            val itemPlaying = playing(item)
+            Column(
+                modifier = Modifier
+                    .width(132.dp)
+                    .longPressMenuClickable(
+                        onClick = { onClick(item, shelf) },
+                        onLongClick = onLongPress?.let { handler -> { handler(item) } },
+                    )
+                    .contextClick { onLongPress?.invoke(item) },
             ) {
-                pair.forEach { (item, shelf) ->
-                    Row(
-                        modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 68.dp)
-                            .clip(QuickCardShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .longPressMenuClickable(
-                                onClick = { onClick(item, shelf) },
-                                onLongClick = onLongPress?.let { handler -> { handler(item) } },
-                            )
-                            .contextClick { onLongPress?.invoke(item) },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val artSide = 72.dp
-                        if (item.thumbnailUrl != null) {
-                            AsyncImage(
-                                model = item.thumbnailUrl.artworkAt(ROW_ART_PX),
+                Box(
+                    Modifier
+                        .size(132.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    if (item.thumbnailUrl != null) {
+                        AsyncImage(
+                            model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.LibraryMusic,
                                 contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.width(artSide).fillMaxHeight(),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        } else {
+                        }
+                    }
+                    if (itemPlaying) {
+                        Box(
+                            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.26f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(
-                                Modifier.width(artSide).fillMaxHeight().background(MaterialTheme.colorScheme.surface),
+                                Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.LibraryMusic, contentDescription = null)
-                            }
-                        }
-                        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp).weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = if (item.sources.isNotEmpty()) 1 else 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (item.sources.isNotEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                HomeSourceBadges(item.sources)
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                     }
                 }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -723,24 +517,41 @@ fun HomeScreen(
     personalizationHint: String? = null,
     waveLabel: String? = null,
     waveStatus: String? = null,
+    waveGlowColors: List<Color> = emptyList(),
+    waveSystemAccent: Color? = null,
     waveEnergy: () -> Float = { 0f },
+    isWaveStation: Boolean = isWavePlaying,
     onWaveToggle: (() -> Unit)? = null,
     onWaveClick: (() -> Unit)? = null,
 ) {
     var selectedHomeFilter by rememberSaveable { mutableIntStateOf(0) }
-    val displayedState = remember(state, selectedHomeFilter, spotifyStyle) {
+    val filterIndex = selectedHomeFilter.coerceIn(0, (homeFilterLabels.size - 1).coerceAtLeast(0))
+    val displayedState = remember(state, filterIndex, spotifyStyle) {
         if (!spotifyStyle || state !is UiState.Success) {
             state
         } else {
+            val seen = HashSet<String>()
             val shelves = state.data.mapNotNull { shelf ->
-                val items = when (selectedHomeFilter) {
-                    1 -> shelf.items.filter { it.videoId != null }
-                    // Playlists, not "everything with a browse id": albums
-                    // and artist pages carry one too, and that is what made
-                    // this chip look like a pile of things nobody asked for.
-                    2 -> shelf.items.filter { it.isPlaylistCard() }
-                    else -> shelf.items
+                val filtered = when (filterIndex) {
+                    // 0 = Music: only playable tracks/rows. 1 = Playlists: real
+                    // playlist cards only, without neural-slop uploads or the
+                    // generic "all hits" shelf — the personal playlist shelf
+                    // from the taste profile takes its place.
+                    0 -> shelf.items.filter { it.videoId != null && !it.isVideo }
+                    1 -> {
+                        val title = shelf.title.trim().lowercase(Locale.ROOT)
+                        if (title.contains("все хиты") || title.contains("all hits")) {
+                            emptyList()
+                        } else {
+                            shelf.items.filter { it.isPlaylistCard() && !it.isNeuralPlaylistSlop() }
+                        }
+                    }
+                    else -> shelf.items.filterNot { it.isVideo }
                 }
+                // One card per recording/collection across the whole page:
+                // the same track used to sit in "For You", its artist shelf
+                // and its source shelf at once.
+                val items = filtered.filter { seen.add(it.identityKey()) }
                 shelf.copy(items = items).takeIf { items.isNotEmpty() }
             }
             UiState.Success(shelves)
@@ -750,11 +561,39 @@ fun HomeScreen(
         if (!spotifyStyle || displayedState !is UiState.Success) {
             emptyList()
         } else {
-            displayedState.data.flatMap { shelf -> shelf.items.map { item -> item to shelf.title } }
-                .distinctBy { (item, _) -> item.song?.let { song ->
-                    "${song.title.trim().lowercase(Locale.ROOT)}:${song.artist.trim().lowercase(Locale.ROOT)}"
-                } ?: item.videoId ?: item.browseId ?: "${item.title}:${item.subtitle}" }
-                .take(SPOTIFY_QUICK_ITEMS)
+            val out = ArrayList<Pair<ShelfItem, String>>(SPOTIFY_QUICK_ITEMS)
+            val seen = HashSet<String>()
+            val shelves = displayedState.data
+            var index = 0
+            while (out.size < SPOTIFY_QUICK_ITEMS) {
+                var added = false
+                for (shelf in shelves) {
+                    if (out.size >= SPOTIFY_QUICK_ITEMS) break
+                    val item = shelf.items.getOrNull(index) ?: continue
+                    if (seen.add(item.identityKey())) {
+                        out += item to shelf.title
+                        added = true
+                    }
+                }
+                if (!added) break
+                index++
+            }
+            out
+        }
+    }
+    // The poster rail already shows those picks; the shelves beneath must not
+    // repeat them a second time.
+    val feedState = remember(displayedState, quickItems, spotifyStyle) {
+        if (!spotifyStyle || displayedState !is UiState.Success) {
+            displayedState
+        } else {
+            val railKeys = quickItems.mapTo(HashSet()) { it.first.identityKey() }
+            UiState.Success(
+                displayedState.data.mapNotNull { shelf ->
+                    val rest = shelf.items.filterNot { it.identityKey() in railKeys }
+                    shelf.copy(items = rest).takeIf { rest.isNotEmpty() }
+                },
+            )
         }
     }
     // Top Picks' pictures and motion wait for the feed — see LocalArtworkImages.
@@ -794,13 +633,17 @@ fun HomeScreen(
                         SpotifyHomeHeader(
                             title = greeting ?: title,
                             labels = homeFilterLabels,
-                            selected = selectedHomeFilter,
+                            selected = filterIndex,
                             onSelected = { selectedHomeFilter = it },
                             personalizationHint = personalizationHint,
                             waveLabel = waveLabel,
                             waveStatus = waveStatus,
+                            waveArtwork = currentSong?.thumbnailUrl,
+                            waveGlowColors = waveGlowColors,
+                            waveSystemAccent = waveSystemAccent,
                             waveEnergy = waveEnergy,
                             isPlaying = isWavePlaying,
+                            isWaveStation = isWaveStation,
                             onWaveToggle = onWaveToggle,
                             onWaveClick = onWaveClick,
                         )
@@ -826,8 +669,10 @@ fun HomeScreen(
                 item(key = "spotify-quick-grid") {
                     androidx.compose.foundation.layout.Box(Modifier.animateItem()) {
                         if (quickItems.isNotEmpty()) {
-                            SpotifyQuickGrid(
+                            SpotifyPosterRail(
                                 items = quickItems,
+                                currentSong = currentSong,
+                                isPlaying = isPlaying,
                                 onClick = onItemClick,
                                 onLongPress = onItemLongPress,
                             )
@@ -835,12 +680,12 @@ fun HomeScreen(
                             // Only while there is still a request behind it. An
                             // empty feed drew this placeholder grid forever,
                             // above a message saying there was nothing to play.
-                            SpotifyQuickGridPlaceholder()
+                            SpotifyPosterRailPlaceholder()
                         }
                     }
                 }
             }
-            if (onTopPickClick != null && (!spotifyStyle || selectedHomeFilter != 2)) {
+            if (onTopPickClick != null && (!spotifyStyle || filterIndex != 1)) {
                 when {
                     !topPicks.isNullOrEmpty() -> item(key = "top-picks") {
                         Box(feedItem()) {
@@ -856,7 +701,7 @@ fun HomeScreen(
                     topPicks == null && topPicksLoading -> topPicksSkeleton(viewportWidth = viewportWidth)
                 }
             }
-            when (displayedState) {
+            when (feedState) {
                 is UiState.Loading -> {
                     if (recentlyPlayedLoading) {
                         recentlyPlayedSkeleton()
@@ -871,7 +716,7 @@ fun HomeScreen(
                 is UiState.Error -> item(key = "home-error") {
                     Box(feedItem()) {
                         MessageState(
-                            displayedState.message,
+                            feedState.message,
                             actionLabel = stringResource(Res.string.retry),
                             onAction = onRetry,
                         )
@@ -885,7 +730,7 @@ fun HomeScreen(
                     // home feed is empty for a listener with no account and
                     // nothing listened to yet, and drawing nothing under the
                     // filter chips looks like a page that failed to arrive.
-                    if (displayedState.data.isEmpty() && !recentlyPlayedLoading) {
+                    if (feedState.data.isEmpty() && quickItems.isEmpty() && !recentlyPlayedLoading) {
                         item(key = "home-empty") {
                             Box(feedItem()) {
                                 MessageState(
@@ -900,7 +745,7 @@ fun HomeScreen(
                     // Recently Played lands, every real shelf must retain its
                     // compact-card layout instead of briefly becoming a hero.
                     itemsIndexedShelves(
-                        shelves = displayedState.data,
+                        shelves = feedState.data,
                         onMoodClick = onMoodClick,
                         onMoodsShowAll = onMoodsShowAll,
                         onItemClick = onItemClick,
@@ -989,6 +834,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         isPlaying = isPlaying,
                         viewportWidth = viewportWidth,
                     )
+                } else if (shelf.layout == ShelfLayout.CARDS && shelf.items.size >= 3) {
+                    MixedShelf(
+                        shelf = shelf,
+                        onItemClick = openItem,
+                        onItemLongPress = onItemLongPress,
+                        currentSong = currentSong,
+                        isPlaying = isPlaying,
+                    )
                 } else {
                     Shelf(
                         shelf = shelf,
@@ -998,6 +851,129 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         isPlaying = isPlaying,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** The same four-rows-per-page treatment used by an artist's Top songs. */
+@Composable
+private fun MixedShelf(
+    shelf: HomeShelf,
+    onItemClick: (ShelfItem) -> Unit,
+    onItemLongPress: ((ShelfItem) -> Unit)?,
+    currentSong: Song?,
+    isPlaying: Boolean,
+) {
+    val items = remember(shelf.items) { shelf.items.take(3) }
+    if (items.size < 2) {
+        Shelf(
+            shelf = shelf,
+            onItemClick = onItemClick,
+            onItemLongPress = onItemLongPress,
+            currentSong = currentSong,
+            isPlaying = isPlaying,
+        )
+        return
+    }
+    val isCurrentItem = remember(shelf.items, currentSong) { shelf.items.playingItemMatcher(currentSong) }
+    Column(Modifier.padding(bottom = 26.dp)) {
+        SectionHeader(
+            localizeShelfTitle(shelf.title),
+            localizeShelfSubtitle(shelf.subtitle),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = PAGE_GUTTER),
+            verticalAlignment = Alignment.Top,
+        ) {
+            val big = items[0]
+            ShelfCard(
+                item = big,
+                onClick = { onItemClick(big) },
+                onLongPress = onItemLongPress?.let { handler -> { handler(big) } },
+                isCurrent = isCurrentItem(big),
+                isPlaying = isCurrentItem(big) && isPlaying,
+                modifier = Modifier.width(176.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items.drop(1).forEach { item ->
+                    CompactShelfTile(
+                        item = item,
+                        isCurrent = isCurrentItem(item),
+                        isPlaying = isCurrentItem(item) && isPlaying,
+                        onClick = { onItemClick(item) },
+                        onLongPress = onItemLongPress?.let { handler -> { handler(item) } },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactShelfTile(
+    item: ShelfItem,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onLongPress: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(96.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
+            .contextClick(onLongPress)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(76.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (item.thumbnailUrl != null) {
+                AsyncImage(
+                    model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.LibraryMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -1652,6 +1628,22 @@ private fun ShelfItem.isPlaylistCard(): Boolean {
         id.startsWith("local:") || id.startsWith("spotify:") ||
         id.startsWith("yandex:") || id.startsWith("soundcloud:")
 }
+
+private fun ShelfItem.identityKey(): String =
+    videoId?.takeIf { it.isNotBlank() }
+        ?: browseId?.takeIf { it.isNotBlank() }
+        ?: "${title.trim().lowercase(Locale.ROOT)}|${subtitle.trim().lowercase(Locale.ROOT)}"
+
+/** Playlist cards advertising a neural/AI generation in the title or channel. */
+private val NEURAL_PLAYLIST_MARKERS = Regex(
+    """(?<![\p{L}\p{N}])(?:нейросет\p{L}*|нейро(?:слоп|плейлист|музык\p{L}*)|suno|udio|musicgen|ai[ -]?(?:playlist|music|generated|mix)|ai-generated|\(ai\)|\[ai\])(?![\p{L}\p{N}])|""" +
+        """(?<![\p{L}\p{N}])(?:ии|ai)[ -]?(?:плейлист|подборк|микс)\p{L}*""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun ShelfItem.isNeuralPlaylistSlop(): Boolean =
+    NEURAL_PLAYLIST_MARKERS.containsMatchIn(title) ||
+        NEURAL_PLAYLIST_MARKERS.containsMatchIn(subtitle)
 
 /** Wide enough that a 16:9 card stands about as tall as a square [SHELF_CARD_WIDTH] one. */
 val VIDEO_CARD_WIDTH = 248.dp

@@ -17,6 +17,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -39,6 +41,9 @@ object SourceRadio {
 
     /** How long one source is given before the station moves on without it. */
     private const val PER_SOURCE_TIMEOUT_MS = 3_000L
+
+    /** Ceiling for Yandex's recording-level similarity and track station. */
+    private const val TRACK_SIMILAR_TIMEOUT_MS = 2_500L
 
     /**
      * Sources asked for one seed.
@@ -78,7 +83,10 @@ object SourceRadio {
     private val servedWaveIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** How many batches one call walks, so a press never waits on the whole day. */
-    private const val WAVE_MAX_PAGES = 4
+    private const val WAVE_MAX_PAGES = 1
+
+    /** Serialises rotor reads so a cancelled quick attempt cannot eat another call's page. */
+    private val waveMutex = Mutex()
 
     /**
      * The account's own «Моя волна», when there is an account at all.
@@ -89,20 +97,28 @@ object SourceRadio {
      *
      * Every call walks the rotor's cursor from where the last one stopped, so
      * the next press continues the station instead of replaying its first page.
+     * One page is fetched by default: five tracks are enough to start playing,
+     * and waiting for several sequential pages is what made the pill feel stuck.
      */
-    suspend fun yandexPersonalWave(limit: Int): List<Song> {
+    suspend fun yandexPersonalWave(
+        limit: Int,
+        maxPages: Int = WAVE_MAX_PAGES,
+    ): List<Song> = waveMutex.withLock {
         val configId = SourceRegistry.active()
             .firstOrNull { it.kind == SourceKind.YANDEX_MUSIC }
-            ?.configId ?: return emptyList()
+            ?.configId ?: return@withLock emptyList()
         val token = AppSettings.yandexMusicToken.value.trim()
-        if (token.isBlank()) return emptyList()
+        if (token.isBlank()) return@withLock emptyList()
 
         val api = YandexMusicApi()
         val rows = mutableListOf<Song>()
         val seen = HashSet<String>()
+        val freshIds = ArrayList<String>()
         var cursor = waveCursor
+        var fetchedAny = false
+        var reachedEnd = false
         var pages = 0
-        while (rows.size < limit && pages < WAVE_MAX_PAGES) {
+        while (rows.size < limit && pages < maxPages.coerceAtLeast(1)) {
             pages++
             val batch = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS * 2) {
                 runCatching { api.waveTracks(token, queue = cursor) }
@@ -112,27 +128,40 @@ object SourceRadio {
                     }
                     .getOrNull()
             } ?: break
+            fetchedAny = true
             val fresh = batch.tracks.filter { track ->
                 val id = track.id
-                id.isNotBlank() && seen.add(id) && servedWaveIds.add(id)
+                id.isNotBlank() && seen.add(id) && id !in servedWaveIds
             }
+            freshIds += fresh.map { it.id }
             rows += fresh.map { it.toSourceSong(configId) }
             val next = batch.cursor
             if (next == null || next == cursor || batch.tracks.isEmpty()) {
                 // The station has run out of new tracks for now: begin again
                 // rather than ask the same exhausted page forever.
                 cursor = null
-                servedWaveIds.clear()
+                reachedEnd = true
                 break
             }
             cursor = next
         }
-        waveCursor = cursor
-        if (rows.isEmpty()) return emptyList()
+        // Commit only after the fetch finished normally. A timed-out or
+        // cancelled attempt used to leave its ids in servedWaveIds while the
+        // cursor stayed put, so the next call filtered out the very page it
+        // had just fetched.
+        if (fetchedAny) {
+            if (reachedEnd) {
+                waveCursor = null
+                servedWaveIds.clear()
+            } else {
+                waveCursor = cursor
+                servedWaveIds.addAll(freshIds)
+            }
+        }
+        if (rows.isEmpty()) return@withLock emptyList()
         val disliked = TrackRatingStore.dislikedSongs()
         val liked = TrackRatingStore.likedSongs()
         val recentServed = WaveMemory.recentlyServed()
-        val playedRecently = WaveSession.recentlyPlayedSongs()
         val playable = rows
             .filterNot { isUnwantedWaveUpload(it) }
             .filterNot { TrackRatingStore.isDisliked(it, disliked) }
@@ -140,7 +169,6 @@ object SourceRadio {
             // a liked song is not a suggestion, and the rotor's own favourites
             // used to be led first plus a few more injected on every refill.
             .filterNot { song -> liked.any { QueueBuilder.isSameRecording(it, song) } }
-            .filterNot { song -> playedRecently.any { QueueBuilder.isSameRecording(it, song) } }
         val nonRecent = playable.filterNot { song ->
             song.videoId in recentServed.videoIds ||
                 PersonalWavePlanner.recordingKey(song) in recentServed.recordings
@@ -151,7 +179,62 @@ object SourceRadio {
             "wave radio: personal rotor → ${rows.size} tracks, ${result.size} after ratings/dedup, " +
                 "cursor ${cursor ?: "reset"}",
         )
-        return result
+        return@withLock result
+    }
+
+    /**
+     * Tracks Yandex Music places next to [seed]: the recording's own similar
+     * list plus one page of Yandex's track station. Both follow the catalogue's
+     * similarity graph rather than an artist-name search, which is why this is
+     * asked before [related] for a track-seeded wave.
+     */
+    suspend fun yandexTrackWave(seed: Song, limit: Int): List<Song> {
+        val (configId, trackId) = SourceRegistry.parseTrackKey(seed.videoId) ?: return emptyList()
+        if (SourceRegistry.config(configId)?.kind != SourceKind.YANDEX_MUSIC) return emptyList()
+        val token = AppSettings.yandexMusicToken.value.trim()
+        if (token.isBlank()) return emptyList()
+        val cacheKey = "yandex-track:$trackId"
+        val fetchLimit = (limit * 3).coerceAtLeast(36)
+        val now = System.currentTimeMillis()
+        cache[cacheKey]?.let { (at, rows) ->
+            if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
+        }
+        val api = YandexMusicApi()
+        val rows = coroutineScope {
+            val similarDeferred = async {
+                withTimeoutOrNull(TRACK_SIMILAR_TIMEOUT_MS) {
+                    runCatching { api.similarTracks(token, trackId) }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            TrackLog.d("Playa", "track wave: Yandex similar failed: ${it.message}")
+                        }
+                        .getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            val stationDeferred = async {
+                withTimeoutOrNull(TRACK_SIMILAR_TIMEOUT_MS) {
+                    runCatching { api.waveTracks(token, station = "track:$trackId") }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            TrackLog.d("Playa", "track wave: Yandex track station failed: ${it.message}")
+                        }
+                        .getOrNull()?.tracks.orEmpty()
+                }.orEmpty()
+            }
+            val similar = similarDeferred.await()
+            val station = stationDeferred.await()
+            (similar + station).map { it.toSourceSong(configId) }
+        }
+            .filterNot { isUnwantedWaveUpload(it) }
+            .filterNot { RecordingIdentity.sameRecording(seed, it) }
+            .let(RecordingIdentity::distinctSongs)
+            .take(fetchLimit)
+        TrackLog.d("Playa", "track wave: Yandex similar/station → ${rows.size} tracks")
+        if (rows.isNotEmpty()) {
+            if (cache.size > 32) cache.clear()
+            cache[cacheKey] = now to rows
+        }
+        return freshRelated(rows, limit)
     }
 
     /**
@@ -160,7 +243,11 @@ object SourceRadio {
      * [limit] is per source: a catalogue that answers with ten kin of the seed
      * is more useful than four catalogues that each answered one.
      */
-    suspend fun related(seed: Song, limit: Int): List<Song> {
+    suspend fun related(
+        seed: Song,
+        limit: Int,
+        timeoutMs: Long = PER_SOURCE_TIMEOUT_MS,
+    ): List<Song> {
         val artist = normalizedArtistName(seed.artist)
         val query = artist.ifBlank { seed.title }.ifBlank { return emptyList() }
         // Ask every source for a deeper slice than the batch needs: the top rows
@@ -186,7 +273,7 @@ object SourceRadio {
                 .map { source ->
                     async {
                         val startedAt = System.nanoTime()
-                        val rows = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
+                        val rows = withTimeoutOrNull(timeoutMs) {
                             runCatching { source.search(query, fetchLimit) }
                                 .onFailure {
                                     if (it is CancellationException) throw it
@@ -235,7 +322,12 @@ object SourceRadio {
      * parallel, interleaving results so a station keeps variety even when
      * YouTube's watch queue is unavailable.
      */
-    suspend fun relatedDiverse(seed: Song, neighbors: List<Song>, limit: Int): List<Song> {
+    suspend fun relatedDiverse(
+        seed: Song,
+        neighbors: List<Song>,
+        limit: Int,
+        timeoutMs: Long = PER_SOURCE_TIMEOUT_MS,
+    ): List<Song> {
         val seenArtists = HashSet<String>().apply {
             normalizedArtistName(seed.artist).takeIf { it.isNotEmpty() }?.let(::add)
         }
@@ -250,7 +342,7 @@ object SourceRadio {
         val allSeeds = listOf(seed) + extraSeeds
         val perSeedLimit = (limit / allSeeds.size).coerceAtLeast(6)
         val batches = coroutineScope {
-            allSeeds.map { candidate -> async { related(candidate, perSeedLimit) } }.awaitAll()
+            allSeeds.map { candidate -> async { related(candidate, perSeedLimit, timeoutMs) } }.awaitAll()
         }
         val out = ArrayList<Song>(limit * 2)
         val maxLen = batches.maxOfOrNull { it.size } ?: 0

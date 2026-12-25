@@ -136,6 +136,7 @@ import com.rentalx.playa.playback.DirectSourceGate
 import com.rentalx.playa.playback.contextEntryKey
 import com.rentalx.playa.playback.StreamChoice
 import com.rentalx.playa.playback.RecordingIdentity
+import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.TrackText
 import com.rentalx.playa.playback.isUnwantedWaveUpload
 import com.rentalx.playa.ui.screens.CACHE_FOLDER_BROWSE_ID
@@ -2412,9 +2413,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun retuneRecommendations(shelves: List<HomeShelf>): List<HomeShelf> {
         val clean = shelves.asSequence()
             .map { shelf ->
-                shelf.copy(items = shelf.items.filterNot { it.isUnwantedRecommendation() })
+                shelf.copy(items = shelf.items.filterNot { it.isUnwantedRecommendation() || it.isVideo })
             }
-            .filter { it.items.isNotEmpty() }
+            .filter {
+                it.items.isNotEmpty() && !isAllHitsTitle(it.title) && !isTrendingTitle(it.title) &&
+                    it.layout != ShelfLayout.VIDEO
+            }
             .toList()
         val taste = _personalizedHome.value.profile.tracks
             .filter { it.song.videoId.isNotBlank() && !isUnwantedWaveUpload(it.song) }
@@ -2511,8 +2515,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         thumbnailUrl = thumbnailUrl,
     )
 
-    /** Whether a Home card is an AI/edition upload that must not be recommended. */
+    /** Whether a Home card is an AI/edition upload or a generic hits playlist that must not be recommended. */
     private fun ShelfItem.isUnwantedRecommendation(): Boolean {
+        if (isAllHitsTitle(title)) return true
+        if (browseId != null) {
+            // Playlist / album cards have no videoId; their title and channel are
+            // the only things that can tell a neural-slop playlist apart.
+            return PersonalWavePlanner.isAiGeneratedText(title) ||
+                PersonalWavePlanner.isAiGeneratedText(subtitle)
+        }
         if (videoId == null) return false
         val track = song ?: Song(
             videoId = videoId.orEmpty(),
@@ -2521,6 +2532,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             thumbnailUrl = thumbnailUrl,
         )
         return isUnwantedWaveUpload(track)
+    }
+
+    private fun isAllHitsTitle(value: String): Boolean {
+        val title = value.trim().lowercase(Locale.ROOT)
+        return title.contains("все хиты") || title == "all hits" || title.contains("all the hits")
+    }
+
+    /** YouTube's "Trending" shelves are global charts, not this listener's feed. */
+    private fun isTrendingTitle(value: String): Boolean {
+        val title = value.trim().lowercase(Locale.ROOT)
+        return title.contains("тренд") || title.contains("trending")
     }
 
     /** Refreshes the core feed without blanking the current Play page first. */

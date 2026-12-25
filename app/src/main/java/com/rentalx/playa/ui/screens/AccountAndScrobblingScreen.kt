@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rentalx.playa.R
 import com.rentalx.playa.BuildConfig
 import com.rentalx.playa.data.model.Account
+import com.rentalx.playa.data.discord.DiscordPresenceCoordinator
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.soundcloud.SoundCloudOAuth
 import com.rentalx.playa.data.yandex.YandexMusicIntegration
@@ -92,6 +93,7 @@ fun AccountAndScrobblingScreen(
     val discordToken by AppSettings.discordToken.collectAsStateWithLifecycle()
     val discordUsername by AppSettings.discordUsername.collectAsStateWithLifecycle()
     val discordRpcEnabled by AppSettings.discordRpcEnabled.collectAsStateWithLifecycle()
+    val discordLocalMode by DiscordPresenceCoordinator.usingLocalApp.collectAsStateWithLifecycle()
     val spotifyConnected by AppSettings.spotifySpdcToken.collectAsStateWithLifecycle()
     val yandexToken by AppSettings.yandexMusicToken.collectAsStateWithLifecycle()
     val yandexAccount by AppSettings.yandexMusicAccountName.collectAsStateWithLifecycle()
@@ -393,9 +395,10 @@ fun AccountAndScrobblingScreen(
                 icon = ImageVector.vectorResource(R.drawable.ic_discord),
                 title = "Discord",
                 subtitle = when {
-                    discordToken.isEmpty() -> stringResource(R.string.tap_to_connect)
                     !discordRpcEnabled -> stringResource(R.string.connected_presence_off)
                     discordUsername.isNotEmpty() -> stringResource(R.string.sharing_as, discordUsername)
+                    discordLocalMode -> stringResource(R.string.connected)
+                    discordToken.isEmpty() -> stringResource(R.string.tap_to_connect)
                     else -> stringResource(R.string.sharing_listens)
                 },
                 onClick = onOpenDiscord,

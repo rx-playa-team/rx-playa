@@ -289,4 +289,7 @@
     <string name="top_result">Top result</string>
     <string name="artist">Artist</string>
     <string name="album">Album</string>
+    <string name="rx_wave_tagline">Your wave</string>
+    <string name="rx_wave_start">Start wave</string>
+    <string name="rx_wave_resume">Resume</string>
 </resources>

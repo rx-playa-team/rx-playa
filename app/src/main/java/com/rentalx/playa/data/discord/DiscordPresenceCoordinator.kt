@@ -10,22 +10,30 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 
 /**
  * One owner for Discord presence, regardless of where a track is playing.
  *
  * Playa playback has priority over a remotely observed Yandex Music track.
- * Keeping one Discord gateway connection prevents the two sources racing and
- * leaving an older network request visible on the profile.
+ * Keeping one transport prevents the two sources racing and leaving an older
+ * network request visible on the profile.
+ *
+ * On a phone with Discord installed the transport is the Discord app's own
+ * local Social SDK RPC ([DiscordLocalRpc]): no sign-in, no account token. The
+ * gateway transport is kept only when no Discord app is available, because
+ * Discord invalidates tokens presented by a different client identity
+ * (December 2026).
  */
 object DiscordPresenceCoordinator {
     enum class Source { PLAYA, YANDEX_MUSIC }
@@ -47,26 +55,46 @@ object DiscordPresenceCoordinator {
         }
     }
 
+    private data class Target(val token: String?, val local: Boolean)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sources = mutableMapOf<Source, Snapshot>()
     private var appContext: Context? = null
+    private var localMode = false
     @Volatile
-    private var rpc: DiscordRPC? = null
+    private var gatewayRpc: DiscordRPC? = null
+    @Volatile
+    private var localRpc: DiscordLocalRpc? = null
     private var updateJob: Job? = null
+    private var localRetryJob: Job? = null
     private val updateMutex = Mutex()
     @Volatile
     private var updateGeneration = 0L
     private var presenceUp = false
 
+    /**
+     * True when Discord is installed with its local Social SDK RPC, so presence
+     * needs no account sign-in. Observed by the Discord settings screen.
+     */
+    val usingLocalApp = MutableStateFlow(false)
+
     fun init(context: Context) {
         if (appContext != null) return
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
+        localMode = DiscordLocalRpc.isAvailable(app)
+        usingLocalApp.value = localMode
 
         scope.launch {
             combine(AppSettings.discordToken, AppSettings.discordRpcEnabled) { token, enabled ->
-                token.takeIf { enabled && it.isNotBlank() }
-            }.distinctUntilChanged().collect { token ->
-                replaceConnection(token)
+                when {
+                    !enabled -> null
+                    localMode -> Target(token = null, local = true)
+                    token.isNotBlank() -> Target(token = token, local = false)
+                    else -> null
+                }
+            }.distinctUntilChanged().collect { target ->
+                replaceConnection(target)
             }
         }
 
@@ -89,7 +117,7 @@ object DiscordPresenceCoordinator {
         scope.launch {
             AppSettings.meteredConnection.drop(1).collect { metered ->
                 if (metered == null) return@collect
-                val current = rpc ?: return@collect
+                val current = gatewayRpc ?: return@collect
                 withContext(Dispatchers.IO) { runCatching { current.wakeUp() } }
                 if (presenceUp) refresh()
             }
@@ -117,38 +145,101 @@ object DiscordPresenceCoordinator {
 
     private fun effective(): Snapshot? = sources[Source.PLAYA] ?: sources[Source.YANDEX_MUSIC]
 
-    private suspend fun replaceConnection(token: String?) {
+    private suspend fun replaceConnection(target: Target?) {
         updateGeneration++
         updateJob?.cancel()
-        val old = rpc
-        rpc = null
-        if (old != null) {
-            val wasUp = presenceUp
-            presenceUp = false
-            withContext(Dispatchers.IO + NonCancellable) {
-                withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) {
-                    if (wasUp) runCatching { old.close() }
-                }
-                runCatching { old.closeRPC() }
-            }
-        }
-        if (token == null) return
-        val context = appContext ?: return
-        rpc = DiscordRPC(context, token)
-        // A new gateway hears this session's current card first, whatever the
-        // window said about the old one.
+        updateJob = null
+        localRetryJob?.cancel()
+        localRetryJob = null
+        pendingPush?.cancel()
+        pendingPush = null
+        val wasUp = presenceUp
+        presenceUp = false
         lastPushedKey = null
         lastPushAtMs = 0L
-        refresh()
+
+        val oldGateway = gatewayRpc
+        gatewayRpc = null
+        val oldLocal = localRpc
+        localRpc = null
+
+        if (oldGateway != null) {
+            withContext(Dispatchers.IO + NonCancellable) {
+                withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) {
+                    if (wasUp) runCatching { oldGateway.close() }
+                }
+                runCatching { oldGateway.closeRPC() }
+            }
+        }
+        if (oldLocal != null) {
+            withContext(Dispatchers.IO + NonCancellable) {
+                runCatching { oldLocal.close() }
+            }
+        }
+
+        if (target == null) return
+        val app = appContext ?: return
+        if (target.local) {
+            val rpc = DiscordLocalRpc(app)
+            rpc.onReady = { user ->
+                scope.launch {
+                    if (localRpc !== rpc) return@launch
+                    if (user != null) {
+                        AppSettings.setDiscordAccount(user.username, user.name, user.avatarUrl)
+                    }
+                    // A new RPC session starts with an empty card. Re-send the
+                    // current one even when its key is unchanged.
+                    lastPushedKey = null
+                    lastPushAtMs = 0L
+                    presenceUp = false
+                    refresh()
+                }
+            }
+            rpc.onDisconnected = {
+                scope.launch {
+                    if (localRpc === rpc) presenceUp = false
+                }
+            }
+            localRpc = rpc
+            startLocalConnection(rpc)
+            refresh()
+        } else if (target.token != null) {
+            gatewayRpc = DiscordRPC(app, target.token)
+            refresh()
+        }
+    }
+
+    private fun startLocalConnection(rpc: DiscordLocalRpc) {
+        rpc.start(DiscordApplication.ID.toLong())
+        localRetryJob?.cancel()
+        localRetryJob = scope.launch {
+            while (isActive && localRpc === rpc) {
+                delay(LOCAL_RETRY_MS)
+                if (localRpc !== rpc) break
+                if (!rpc.isReady) rpc.start(DiscordApplication.ID.toLong())
+            }
+        }
     }
 
     private fun refresh() {
-        val currentRpc = rpc ?: return
         val snapshot = effective()
+        val local = localRpc
+        val gateway = gatewayRpc
+        if (local == null && gateway == null) return
         val generation = ++updateGeneration
         updateJob?.cancel()
+
         if (snapshot == null) {
-            if (!presenceUp) return
+            if (local != null) {
+                local.updateActivity(null)
+                presenceUp = false
+                lastPushedKey = null
+                lastPushAtMs = 0L
+                pendingPush?.cancel()
+                pendingPush = null
+                return
+            }
+            if (!presenceUp || gateway == null) return
             presenceUp = false
             // The next card is a new one whatever it says: a track replayed
             // after its card closed must not wait out the old window.
@@ -156,8 +247,8 @@ object DiscordPresenceCoordinator {
             lastPushAtMs = 0L
             updateJob = scope.launch(Dispatchers.IO) {
                 updateMutex.withLock {
-                    if (generation == updateGeneration && currentRpc === rpc) {
-                        runCatching { currentRpc.close() }
+                    if (generation == updateGeneration && gatewayRpc === gateway) {
+                        runCatching { gateway.close() }
                     }
                 }
             }
@@ -191,12 +282,24 @@ object DiscordPresenceCoordinator {
         }
         lastPushAtMs = now
         lastPushedKey = key
+
+        if (local != null) {
+            val card = buildLocalCard(snapshot, position)
+            if (card != null) {
+                // Idempotent while bound: rebinds when the Discord app went away.
+                local.start(DiscordApplication.ID.toLong())
+                local.updateActivity(card)
+            }
+            return
+        }
+        if (gateway == null) return
+
         updateJob = scope.launch(Dispatchers.IO) {
             updateMutex.withLock {
-                if (generation != updateGeneration || currentRpc !== rpc) {
+                if (generation != updateGeneration || gatewayRpc !== gateway) {
                     return@withLock
                 }
-                currentRpc.updateSong(
+                gateway.updateSong(
                     song = snapshot.song,
                     currentPlaybackTimeMillis = position,
                     durationMillis = snapshot.durationMs,
@@ -217,6 +320,28 @@ object DiscordPresenceCoordinator {
                 }
             }
         }
+    }
+
+    private fun buildLocalCard(snapshot: Snapshot, position: Long): JsonObject? {
+        val context = appContext ?: return null
+        return buildDiscordCard(
+            song = snapshot.song,
+            currentPlaybackTimeMillis = position,
+            durationMillis = snapshot.durationMs,
+            playbackSpeed = snapshot.playbackSpeed,
+            useDetails = AppSettings.discordUseDetails.value,
+            status = AppSettings.discordStatus.value,
+            button1Text = AppSettings.discordButton1Text.value,
+            button1Visible = AppSettings.discordButton1Visible.value,
+            button2Text = AppSettings.discordButton2Text.value,
+            button2Visible = AppSettings.discordButton2Visible.value,
+            activityType = AppSettings.discordActivityType.value,
+            activityName = AppSettings.discordActivityName.value,
+            appName = DiscordRPC.appName(context),
+            audioQuality = snapshot.audioQuality,
+            listenUrl = snapshot.listenUrl,
+            defaultButton1Text = snapshot.defaultButton1Text,
+        ).toLocalActivity()
     }
 
     /**
@@ -252,6 +377,9 @@ object DiscordPresenceCoordinator {
     private const val MIN_PUSH_INTERVAL_MS = 15_000L
 
     private const val TEARDOWN_TIMEOUT_MS = 3_000L
+
+    /** How often a lost Discord app binding is retried while presence is on. */
+    private const val LOCAL_RETRY_MS = 5_000L
 }
 
 /**

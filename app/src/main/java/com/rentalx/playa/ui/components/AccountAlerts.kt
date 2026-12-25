@@ -913,9 +913,13 @@ internal fun AlertScaffold(
             modifier = Modifier
                 .width(alertWidth())
                 .clip(shape)
+                // Solid surface under the haze: when the effect cannot sample a
+                // source its translucent tint alone leaves the card see-through
+                // and the content behind it bleeds through (#101).
+                .background(MaterialTheme.colorScheme.surface)
                 .then(
                     if (reduceDynamicBlur || !frosted) {
-                        Modifier.background(MaterialTheme.colorScheme.surface)
+                        Modifier
                     } else {
                         Modifier.optimizedHazeEffect(
                             state = hazeState,
