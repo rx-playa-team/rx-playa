@@ -1,5 +1,6 @@
 package com.rentalx.playa.playback
 
+import com.rentalx.playa.data.AiArtistBlocklist
 import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.model.normalizedArtistName
@@ -374,6 +375,11 @@ internal object PersonalWavePlanner {
             return "пустые поля" to false
         }
         val artist = normalizedArtistName(song.artist)
+        if (AiArtistBlocklist.isBlocked(song.artist) ||
+            song.artists.any { AiArtistBlocklist.isBlocked(it.name) }
+        ) {
+            return "исполнитель в чёрном списке ИИ" to true
+        }
         if (artist in input.dislikedArtists) return "артист в дизлайках" to true
         val key = recordingKey(song)
         if (key in input.dislikedRecordings) return "трек в дизлайках" to true

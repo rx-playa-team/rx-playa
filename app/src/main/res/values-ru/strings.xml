@@ -1748,4 +1748,8 @@
     <string name="vless_probe_ok">OK · %1$d мс</string>
     <string name="vless_probe_error">Ошибка: %1$s</string>
     <string name="flashmusic_temporarily_disabled">Временно недоступен в этой сборке</string>
+    <string name="ai_artist_blocklist_title">Чёрный список ИИ-исполнителей</string>
+    <string name="ai_artist_blocklist_subtitle">Скрыть из главной и волн</string>
+    <string name="ai_artist_blocklist_hint">По одному исполнителю на строку</string>
+    <string name="ai_artist_blocklist_placeholder">Имя исполнителя</string>
 </resources>

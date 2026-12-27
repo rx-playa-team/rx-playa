@@ -112,7 +112,7 @@ internal class PersonalizationProviders {
         val liked = likedRequest.await()
         val playlists = playlistRequest.await()
         if (liked.isFailure && playlists.isFailure) throw IOException("SoundCloud taste data is unavailable")
-        val signals = liked.getOrDefault(emptyList()).mapIndexed { index, track ->
+        val signals = liked.getOrDefault(emptyList()).filterNot { it.aiTagged }.mapIndexed { index, track ->
             val song = track.toSearchSong(index)
             TasteSignal(
                 id = "like:${track.sourceUrn ?: song.videoId}",
@@ -124,7 +124,7 @@ internal class PersonalizationProviders {
                 account = account,
             )
         } + playlists.getOrDefault(emptyList()).flatMapIndexed { playlistIndex, playlist ->
-            playlist.tracks.mapIndexed { index, track ->
+            playlist.tracks.filterNot { it.aiTagged }.mapIndexed { index, track ->
                 TasteSignal(
                     id = "playlist:$playlistIndex:${track.sourceUrn ?: index}",
                     source = HomeSource.SOUNDCLOUD,

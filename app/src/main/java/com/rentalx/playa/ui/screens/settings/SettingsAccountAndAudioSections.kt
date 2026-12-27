@@ -2,11 +2,21 @@ package com.rentalx.playa.ui.screens
 
 import android.media.AudioFormat
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -14,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rentalx.playa.R
+import com.rentalx.playa.data.AiArtistBlocklist
 import com.rentalx.playa.data.NerdStats
 import com.rentalx.playa.data.listentogether.ListenTogether
 import com.rentalx.playa.data.model.Account
@@ -148,6 +159,8 @@ internal fun AudioAndWaveSection(
     val waveDedupCount by AppSettings.waveDedupCount.collectAsStateWithLifecycle()
     val waveRefillThreshold by AppSettings.waveRefillThreshold.collectAsStateWithLifecycle()
     val dontRepeatSuggestions by AppSettings.dontRepeatSuggestions.collectAsStateWithLifecycle()
+    val aiArtistBlocklist by AiArtistBlocklist.names.collectAsStateWithLifecycle()
+    var showAiArtistBlocklist by remember { mutableStateOf(false) }
     val swipeToPlayNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
     val playingFormat by NerdStats.current.collectAsStateWithLifecycle()
@@ -517,6 +530,16 @@ internal fun AudioAndWaveSection(
                 onClick = { AppSettings.setDontRepeatSuggestions(!dontRepeatSuggestions) },
             )
         }
+        val aiBlocklistTitle = stringResource(R.string.ai_artist_blocklist_title)
+        row(aiBlocklistTitle, "ai", "ии", "нейро", "blocklist", "чёрный список", "artists", "исполнители") {
+            SettingsRow(
+                icon = SfIcons.Label,
+                title = aiBlocklistTitle,
+                subtitle = stringResource(R.string.ai_artist_blocklist_subtitle),
+                value = aiArtistBlocklist.size.takeIf { it > 0 }?.toString(),
+                onClick = { showAiArtistBlocklist = true },
+            )
+        }
         val playNextOnSwipeTitle = stringResource(R.string.play_next_on_swipe)
         row(playNextOnSwipeTitle, "swipe", "queue") {
             SettingsRow(
@@ -535,4 +558,54 @@ internal fun AudioAndWaveSection(
             )
         }
     }
+
+    if (showAiArtistBlocklist) {
+        AiArtistBlocklistDialog(
+            initial = aiArtistBlocklist,
+            onDismiss = { showAiArtistBlocklist = false },
+            onSave = {
+                AiArtistBlocklist.setNames(it)
+                showAiArtistBlocklist = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AiArtistBlocklistDialog(
+    initial: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (List<String>) -> Unit,
+) {
+    var text by remember(initial) { mutableStateOf(initial.joinToString("\n")) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.ai_artist_blocklist_title)) },
+        text = {
+            Column {
+                Text(
+                    text = stringResource(R.string.ai_artist_blocklist_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                    placeholder = { Text(stringResource(R.string.ai_artist_blocklist_placeholder)) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(text.lines()) }) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }

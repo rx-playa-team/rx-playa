@@ -160,6 +160,7 @@ class PlayaApplication : Application(), SingletonImageLoader.Factory, Configurat
         // only surface that can configure it now.
         com.rentalx.playa.data.net.VlessStore.init(this)
         TrackRatingStore.init(this)
+        com.rentalx.playa.data.AiArtistBlocklist.init(this)
         com.rentalx.playa.data.personalization.WaveMemory.init(this)
         DiscordPresenceCoordinator.init(this)
         // Before anything resolves a track: an addon with `checkValidLossless`

@@ -11,6 +11,7 @@ import com.rentalx.playa.auth.YouTubeProfile
 import com.rentalx.playa.auth.profileId
 import com.rentalx.playa.auth.sessionId
 import com.rentalx.playa.auth.adjacentProfile
+import com.rentalx.playa.data.AiArtistBlocklist
 import com.rentalx.playa.data.AppUpdateChecker
 import com.rentalx.playa.data.LocalMediaRepository
 import com.rentalx.playa.data.LikeState
@@ -1836,6 +1837,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (token.isBlank()) return@collectLatest
                 runCatching {
                     val likes = SoundCloudAccountApi.likedTracks()
+                        .filterNot { it.aiTagged }
                         .mapIndexed { index, track -> track.toSearchSong(index) }
                     TrackRatingStore.importLikes(likes)
                 }
@@ -2522,7 +2524,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Playlist / album cards have no videoId; their title and channel are
             // the only things that can tell a neural-slop playlist apart.
             return PersonalWavePlanner.isAiGeneratedText(title) ||
-                PersonalWavePlanner.isAiGeneratedText(subtitle)
+                PersonalWavePlanner.isAiGeneratedText(subtitle) ||
+                AiArtistBlocklist.isBlocked(subtitle)
         }
         if (videoId == null) return false
         val track = song ?: Song(

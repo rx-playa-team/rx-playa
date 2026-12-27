@@ -1585,4 +1585,8 @@
     <string name="vless_probe_ok">OK · %1$d ms</string>
     <string name="vless_probe_error">Error: %1$s</string>
     <string name="flashmusic_temporarily_disabled">Temporarily unavailable in this build</string>
+    <string name="ai_artist_blocklist_title" translatable="false">AI artist blocklist</string>
+    <string name="ai_artist_blocklist_subtitle" translatable="false">Hidden from home and waves</string>
+    <string name="ai_artist_blocklist_hint" translatable="false">One artist per line</string>
+    <string name="ai_artist_blocklist_placeholder" translatable="false">Artist name</string>
 </resources>

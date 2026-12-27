@@ -1,5 +1,6 @@
 package com.rentalx.playa.playback
 
+import com.rentalx.playa.data.AiArtistBlocklist
 import com.rentalx.playa.data.TrackLog
 import com.rentalx.playa.data.TrackRatingStore
 import com.rentalx.playa.data.YtMusicRepository
@@ -192,6 +193,8 @@ private fun isStrangerEdit(candidate: Song, seed: Song): Boolean {
 internal fun isUnwantedWaveUpload(candidate: Song): Boolean =
     PersonalWavePlanner.isBannedEditionText(candidate.title) ||
         PersonalWavePlanner.isBannedEditionText(candidate.artist) ||
+        AiArtistBlocklist.isBlocked(candidate.artist) ||
+        candidate.artists.any { AiArtistBlocklist.isBlocked(it.name) } ||
         candidate.albumName?.let(PersonalWavePlanner::isAiGeneratedText) == true
 
 /**
