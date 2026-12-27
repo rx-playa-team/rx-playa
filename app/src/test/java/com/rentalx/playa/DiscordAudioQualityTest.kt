@@ -56,7 +56,7 @@ class DiscordAudioQualityTest {
     }
 
     @Test
-    fun `ordinary lossy audio has no quality line`() {
+    fun `lossy audio shows its measured codec and bitrate without claiming lossless`() {
         val stats = NerdStats.Snapshot(
             mimeType = "audio/opus",
             bitrateKbps = 160,
@@ -64,8 +64,16 @@ class DiscordAudioQualityTest {
             channels = 2,
         )
 
-        assertNull(discordAudioQualityLine(stats))
+        assertEquals(
+            "Opus · 160 kbps · 48 kHz · Stereo",
+            discordAudioQualityLine(stats),
+        )
         assertNull(discordAudioQualityLine(null))
+        assertNull(
+            discordAudioQualityLine(
+                NerdStats.Snapshot(mimeType = null, bitrateKbps = null, sampleRateHz = null, channels = null),
+            ),
+        )
     }
 
     @Test

@@ -37,9 +37,15 @@ private const val TOKEN_SNIPPET = """
       try {
         var frame = document.createElement('iframe');
         document.body.appendChild(frame);
-        var token = frame.contentWindow.localStorage.token;
+        var raw = frame.contentWindow.localStorage.getItem('token');
         document.body.removeChild(frame);
-        alert(token ? token.slice(1, -1) : '');
+        if (raw) {
+          try {
+            var parsed = JSON.parse(raw);
+            if (typeof parsed === 'string') raw = parsed;
+          } catch (e) {}
+        }
+        alert(typeof raw === 'string' ? raw : '');
       } catch (e) {
         alert('');
       }

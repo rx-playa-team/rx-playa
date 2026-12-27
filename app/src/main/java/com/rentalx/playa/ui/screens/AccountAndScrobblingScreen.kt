@@ -146,18 +146,6 @@ fun AccountAndScrobblingScreen(
                 FullWidthDivider()
                 DestructiveRow(label = stringResource(R.string.sign_out), onClick = onSignOut)
             } else {
-                // Signing in with a Google account belongs on this page whatever
-                // state the guest profile is in. It used to appear only when a
-                // guest profile existed, so anybody else arriving from the
-                // profile button saw sources and scrobbling services and no way
-                // at all to sign in.
-                FullWidthDivider()
-                SettingsRow(
-                    icon = SfIcons.SwitchAccount,
-                    title = stringResource(R.string.sign_in_youtube_music),
-                    subtitle = stringResource(R.string.tap_to_sign_in_google),
-                    onClick = onSignIn,
-                )
                 if (!guestProfile) {
                     FullWidthDivider()
                     SettingsRow(
@@ -169,10 +157,10 @@ fun AccountAndScrobblingScreen(
                 } else {
                     FullWidthDivider()
                     SettingsRow(
-                        icon = SfIcons.Person,
-                        title = stringResource(R.string.guest_profile),
-                        subtitle = stringResource(R.string.guest_profile_subtitle),
-                        onClick = onEditGuestProfile,
+                        icon = SfIcons.SwitchAccount,
+                        title = stringResource(R.string.sign_in_youtube_music),
+                        subtitle = stringResource(R.string.tap_to_sign_in_google),
+                        onClick = onSignIn,
                     )
                     FullWidthDivider()
                     DestructiveRow(
@@ -393,10 +381,9 @@ fun AccountAndScrobblingScreen(
                 icon = ImageVector.vectorResource(R.drawable.ic_discord),
                 title = "Discord",
                 subtitle = when {
-                    discordToken.isEmpty() -> stringResource(R.string.tap_to_connect)
+                    discordToken.isEmpty() || discordUsername.isEmpty() -> stringResource(R.string.tap_to_connect)
                     !discordRpcEnabled -> stringResource(R.string.connected_presence_off)
-                    discordUsername.isNotEmpty() -> stringResource(R.string.sharing_as, discordUsername)
-                    else -> stringResource(R.string.sharing_listens)
+                    else -> stringResource(R.string.sharing_as, discordUsername)
                 },
                 onClick = onOpenDiscord,
             )

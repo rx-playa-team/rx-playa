@@ -17,11 +17,11 @@ fun discordAudioQualityLine(stats: NerdStats.Snapshot?): String? {
         stats.isDolbyAtmos -> "◗◖ Dolby Atmos"
         stats.isHiRes -> "Hi-Res Lossless"
         stats.isLossless -> "Lossless"
-        else -> return null
+        else -> null
     }
 
-    return buildList {
-        add(quality)
+    val parts = buildList {
+        quality?.let(::add)
         NerdStats.codecLabel(stats.mimeType)?.let(::add)
         stats.bitrateKbps?.takeIf { it > 0 }?.let { add("$it kbps") }
         stats.bitDepth?.takeIf { it > 0 }?.let { add("$it-bit") }
@@ -38,7 +38,9 @@ fun discordAudioQualityLine(stats: NerdStats.Snapshot?): String? {
                 },
             )
         }
-    }.joinToString(" · ").take(DISCORD_TEXT_LIMIT).trimEnd()
+    }
+    if (parts.isEmpty()) return null
+    return parts.joinToString(" · ").take(DISCORD_TEXT_LIMIT).trimEnd()
 }
 
 /** Discord caps each activity text field at 128 characters. */

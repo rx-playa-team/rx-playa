@@ -13,10 +13,10 @@ import java.util.Locale
  *
  * This talks to Discord as a *user*, over the same gateway its own client
  * uses — there is no official API for a third-party app to set a user's
- * presence, so the token in [token] is the account's own bearer token and the
- * socket identifies itself as Discord Android (see [SuperProperties]). That is
- * the only way this feature can exist, and it is why the settings screen warns
- * about it before asking for a login.
+ * presence, so the token in [token] is the account's own bearer token. The
+ * token comes from Discord's web login, so the gateway presents the matching
+ * minimal web identity (see [com.my.kizzy.gateway.entities.Identify]); a mixed
+ * Android fingerprint is what Discord's anti-abuse rejects with 4004.
  *
  * The presence Discord renders from one [updateSong] call:
  *
@@ -33,14 +33,7 @@ import java.util.Locale
 class DiscordRPC(
     val context: Context,
     token: String,
-) : KizzyRPC(
-    token = token,
-    os = "Android",
-    browser = "Discord Android",
-    device = android.os.Build.DEVICE,
-    userAgent = SuperProperties.userAgent,
-    superPropertiesBase64 = SuperProperties.superPropertiesBase64,
-) {
+) : KizzyRPC(token) {
     /**
      * Pushes [song] to Discord as the current activity.
      *
@@ -146,10 +139,13 @@ class DiscordRPC(
      * a side-by-side dev install should still look like playa to everyone
      * else on Discord.
      */
-    private fun appName(): String =
-        context.getString(R.string.app_name).removeSuffix(" Dev")
+    private fun appName(): String = appName(context)
 
     companion object {
+        /** The app's own display name, minus the dev flavor's suffix. */
+        fun appName(context: Context): String =
+            context.getString(R.string.app_name).removeSuffix(" Dev")
+
         const val DEFAULT_BUTTON_1 = "Listen on YouTube Music"
         const val DEFAULT_BUTTON_2 = "Visit RX Playa"
 

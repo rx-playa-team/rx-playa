@@ -56,7 +56,6 @@ import coil3.compose.AsyncImage
 import com.rentalx.playa.R
 import com.rentalx.playa.data.NerdStats
 import com.rentalx.playa.data.discord.DiscordRPC
-import com.rentalx.playa.data.discord.SuperProperties
 import com.rentalx.playa.data.discord.discordAudioQualityLine
 import com.rentalx.playa.data.model.CARD_ART_PX
 import com.rentalx.playa.data.model.Song
@@ -66,7 +65,9 @@ import com.rentalx.playa.ui.components.ChoiceAlert
 import com.rentalx.playa.ui.components.DiscordTokenAlert
 import com.rentalx.playa.ui.components.TextValueAlert
 import com.rentalx.playa.ui.components.thumbnailBorder
+import com.my.kizzy.rpc.DiscordTokenRejectedException
 import com.my.kizzy.rpc.KizzyRPC
+import com.my.kizzy.rpc.normalizeDiscordToken
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -181,25 +182,25 @@ fun DiscordScreen(
     val infoDismissed by AppSettings.discordInfoDismissed.collectAsStateWithLifecycle()
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
 
-    val connected = token.isNotEmpty()
+    val connected = token.isNotEmpty() && username.isNotEmpty()
     val discordIcon = ImageVector.vectorResource(R.drawable.ic_discord)
 
     // Refreshes the cached profile whenever the connected account changes. A
-    // failure is left to stand rather than clearing the cache: the usual reason
-    // for one is being offline, and blanking the name every time the phone loses
-    // signal would read as having been signed out.
+    // rejected token clears the cache and the stored credential so the screen
+    // stops claiming to be connected; an offline failure leaves them standing.
     LaunchedEffect(token) {
         if (token.isEmpty()) {
             AppSettings.setDiscordAccount("", "", null)
             return@LaunchedEffect
         }
         withContext(Dispatchers.IO) {
-            KizzyRPC.getUserInfo(
-                token,
-                SuperProperties.userAgent,
-                SuperProperties.superPropertiesBase64,
-            ).onSuccess {
+            KizzyRPC.getUserInfo(token).onSuccess {
                 AppSettings.setDiscordAccount(it.username, it.name, it.avatar)
+            }.onFailure {
+                if (it is DiscordTokenRejectedException) {
+                    AppSettings.setDiscordAccount("", "", null)
+                    AppSettings.setDiscordToken("")
+                }
             }
         }
     }
@@ -742,13 +743,9 @@ fun DiscordDialogHost(
                     checking = true
                     error = null
                     scope.launch {
-                        val trimmed = input.trim()
+                        val trimmed = normalizeDiscordToken(input)
                         val info = withContext(Dispatchers.IO) {
-                            KizzyRPC.getUserInfo(
-                                trimmed,
-                                SuperProperties.userAgent,
-                                SuperProperties.superPropertiesBase64,
-                            )
+                            KizzyRPC.getUserInfo(trimmed)
                         }
                         info.onSuccess {
                             AppSettings.setDiscordAccount(it.username, it.name, it.avatar)

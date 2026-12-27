@@ -959,7 +959,12 @@ class PlaybackService : MediaLibraryService() {
                 pushDiscordPresence(exoPlayer)
                 startLyricsTicker()
             } else {
-                clearDiscordPresence()
+                // Buffering drops isPlaying as well; only a real stop takes
+                // the card down, or a momentary stall erases it.
+                val stopped = !exoPlayer.playWhenReady ||
+                    exoPlayer.playbackState == Player.STATE_IDLE ||
+                    exoPlayer.playbackState == Player.STATE_ENDED
+                if (stopped) clearDiscordPresence()
                 stopLyricsTicker()
             }
         }

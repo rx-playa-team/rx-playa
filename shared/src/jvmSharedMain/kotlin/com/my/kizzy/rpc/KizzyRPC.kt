@@ -19,6 +19,8 @@ import com.my.kizzy.gateway.entities.presence.Metadata
 import com.my.kizzy.gateway.entities.presence.Presence
 import com.my.kizzy.gateway.entities.presence.Timestamps
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -26,20 +28,29 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.logging.Logger
+
+/** Discord answered 401/403 for the stored credential. */
+class DiscordTokenRejectedException(val status: Int, body: String) :
+    Exception("Discord rejected the token (HTTP $status): ${body.take(200)}")
+
+/** Strips whitespace and wrapping quotes a token may have picked up in transit. */
+fun normalizeDiscordToken(raw: String): String =
+    raw.trim().trim('"', '\'', '\n', '\r', ' ')
 
 /**
  * Modified by Zion Huang
  */
-open class KizzyRPC(
-    private val token: String,
-    os: String = "Android",
-    browser: String = "Discord Android",
-    device: String = "Generic Android Device",
-    private val userAgent: String = "Discord-Android/314013;RNA",
-    private val superPropertiesBase64: String? = null,
-) {
-    private val discordWebSocket = DiscordWebSocket(token, os, browser, device)
-    private val discordApiClient = HttpClient()
+open class KizzyRPC(rawToken: String) {
+    private val token = normalizeDiscordToken(rawToken)
+    private val discordWebSocket = DiscordWebSocket(token)
+    private val discordApiClient = HttpClient(OkHttp) {
+        install(HttpTimeout) {
+            connectTimeoutMillis = 10_000
+            requestTimeoutMillis = 20_000
+            socketTimeoutMillis = 20_000
+        }
+    }
 
     fun closeRPC() {
         discordWebSocket.close()
@@ -109,8 +120,6 @@ open class KizzyRPC(
                     applicationId = applicationId,
                     token = token,
                     imageUrl = image,
-                    userAgent = userAgent,
-                    superPropertiesBase64 = superPropertiesBase64,
                 )
             }
         }
@@ -160,37 +169,67 @@ open class KizzyRPC(
     }
 
     companion object {
-        suspend fun getUserInfo(
-            token: String,
-            userAgent: String = "Discord-Android/314013;RNA",
-            superPropertiesBase64: String? = null,
-        ): Result<UserInfo> = runCatching {
-            val client = HttpClient()
-            try {
-                val response = client.get("https://discord.com/api/v9/users/@me") {
-                    header("Authorization", token)
-                    header("User-Agent", userAgent)
-                    if (superPropertiesBase64 != null) {
-                        header("X-Super-Properties", superPropertiesBase64)
-                    }
-                }.bodyAsText()
-                // kotlinx rather than org.json: this module is shared with the
-                // desktop, which has no Android JSON on its classpath.
-                val json = Json { ignoreUnknownKeys = true }
-                    .parseToJsonElement(response).jsonObject
-                fun field(name: String): String? =
-                    json[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
-                val id = field("id") ?: error("Discord returned no user id")
-                val username = field("username") ?: error("Discord returned no username")
-                val name = field("global_name") ?: username
-                val avatarHash = field("avatar").orEmpty()
-                val avatar = if (avatarHash.isNotEmpty()) {
-                    "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
-                } else {
-                    null
-                }
+        private val logger = Logger.getLogger(KizzyRPC::class.java.name)
 
-                UserInfo(id, username, name, avatar)
+        /**
+         * Looks the account up over REST so the screen shows the real profile
+         * and a rejected token is distinguishable from being offline.
+         *
+         * Account tokens come from Discord's web login, so the request carries
+         * no synthetic Android fingerprint — only Authorization and Accept,
+         * against API v10, trying the raw token before the Bearer form.
+         */
+        suspend fun getUserInfo(rawToken: String): Result<UserInfo> = runCatching {
+            val token = normalizeDiscordToken(rawToken)
+            require(token.isNotEmpty()) { "Discord token is empty" }
+            val client = HttpClient(OkHttp) {
+                install(HttpTimeout) {
+                    connectTimeoutMillis = 10_000
+                    requestTimeoutMillis = 20_000
+                    socketTimeoutMillis = 20_000
+                }
+            }
+            try {
+                val authVariants = if (token.count { it == '.' } >= 2) {
+                    listOf(token, "Bearer $token")
+                } else {
+                    listOf("Bearer $token", token)
+                }
+                var status = 0
+                var body = ""
+                var rejectedStatus = 0
+                for (auth in authVariants) {
+                    val http = client.get("https://discord.com/api/v10/users/@me") {
+                        header("Authorization", auth)
+                        header("Accept", "application/json")
+                    }
+                    status = http.status.value
+                    body = http.bodyAsText()
+                    if (status !in 200..299) {
+                        logger.warning("users/@me HTTP $status: ${body.take(300)}")
+                        if (status == 401 || status == 403) rejectedStatus = status
+                        continue
+                    }
+                    logger.info("users/@me HTTP $status")
+                    // kotlinx rather than org.json: this module is shared with the
+                    // desktop, which has no Android JSON on its classpath.
+                    val json = Json { ignoreUnknownKeys = true }
+                        .parseToJsonElement(body).jsonObject
+                    fun field(name: String): String? =
+                        json[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
+                    val id = field("id") ?: error("Discord returned no user id")
+                    val username = field("username") ?: error("Discord returned no username")
+                    val name = field("global_name") ?: username
+                    val avatarHash = field("avatar").orEmpty()
+                    val avatar = if (avatarHash.isNotEmpty()) {
+                        "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
+                    } else {
+                        null
+                    }
+                    return@runCatching UserInfo(id, username, name, avatar)
+                }
+                if (rejectedStatus != 0) throw DiscordTokenRejectedException(rejectedStatus, body)
+                error("Discord user lookup failed (HTTP $status): ${body.take(200)}")
             } finally {
                 runCatching { client.close() }
             }

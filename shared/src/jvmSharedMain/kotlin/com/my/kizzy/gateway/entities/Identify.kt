@@ -1,70 +1,45 @@
 package com.my.kizzy.gateway.entities
 
-import com.my.kizzy.gateway.entities.presence.Presence
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/**
+ * Gateway opcode 2 (IDENTIFY) payload.
+ *
+ * Account tokens come from Discord's web login, so the gateway expects the same
+ * coherent web identity and nothing else: minimal `{os, browser, device}`
+ * properties, no version/build spoofing, no `client_state`, `shard` or
+ * `presence`. Discord's gateway anti-abuse rejects mismatched Android/desktop
+ * fingerprints with close code 4004 Authentication failed.
+ */
 @Serializable
 data class Identify(
     @SerialName("capabilities")
-    val capabilities: Int,
+    val capabilities: Int = 65,
     @SerialName("compress")
-    val compress: Boolean,
+    val compress: Boolean = false,
     @SerialName("largeThreshold")
-    val largeThreshold: Int,
+    val largeThreshold: Int = 100,
     @SerialName("properties")
     val properties: Properties,
-    @SerialName("client_state")
-    val clientState: ClientState = ClientState(),
-    @SerialName("presence")
-    val presence: Presence? = null,
-    @SerialName("shard")
-    val shard: List<Int> = listOf(0, 1),
     @SerialName("token")
     val token: String,
 ) {
     companion object {
-        fun String.toIdentifyPayload(
-            os: String = "Android",
-            browser: String = "Discord Android",
-            device: String = "Generic Android Device",
-        ) = Identify(
-            capabilities = 16381,
-            compress = false,
-            largeThreshold = 100,
+        const val ACCOUNT_OS = "Windows"
+        const val ACCOUNT_BROWSER = "Discord Web"
+        const val ACCOUNT_DEVICE = "Windows"
+
+        fun String.toIdentifyPayload() = Identify(
             properties = Properties(
-                os = os,
-                browser = browser,
-                device = device,
-            ),
-            presence = Presence(
-                status = "online",
-                since = 0,
-                activities = emptyList(),
-                afk = false,
+                browser = ACCOUNT_BROWSER,
+                device = ACCOUNT_DEVICE,
+                os = ACCOUNT_OS,
             ),
             token = this,
         )
     }
 }
-
-@Serializable
-data class ClientState(
-    @SerialName("guild_versions")
-    val guildVersions: Map<String, String> = emptyMap(),
-    @SerialName("highest_last_message_id")
-    val highestLastMessageId: String = "0",
-    @SerialName("read_state_version")
-    val readStateVersion: Int = 0,
-    @SerialName("user_guild_settings_version")
-    val userGuildSettingsVersion: Int = -1,
-    @SerialName("user_settings_version")
-    val userSettingsVersion: Int = -1,
-    @SerialName("private_channels_version")
-    val privateChannelsVersion: String = "0",
-    @SerialName("api_code_version")
-    val apiCodeVersion: Int = 0,
-)
 
 @Serializable
 data class Properties(

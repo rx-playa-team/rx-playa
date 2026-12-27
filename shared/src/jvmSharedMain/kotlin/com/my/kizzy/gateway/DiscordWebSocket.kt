@@ -17,10 +17,11 @@ import com.my.kizzy.gateway.entities.op.OpCode.RECONNECT
 import com.my.kizzy.gateway.entities.op.OpCode.RESUME
 import com.my.kizzy.gateway.entities.presence.Presence
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
-import io.ktor.client.request.header
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -43,6 +44,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import java.util.logging.Logger
@@ -76,22 +80,26 @@ import kotlin.time.Duration.Companion.seconds
  *    may be minutes away. [lastPresence] is therefore replayed as soon as a new
  *    session is ready.
  */
-open class DiscordWebSocket(
-    private val token: String,
-    private val os: String = "Android",
-    private val browser: String = "Discord Android",
-    private val device: String = "Generic Android Device",
-) : CoroutineScope {
+open class DiscordWebSocket(rawToken: String) : CoroutineScope {
+    private val token = rawToken.trim().trim('"', '\'', '\n', '\r', ' ')
     private val logger = Logger.getLogger(DiscordWebSocket::class.java.name)
-    private val gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json"
+    private val gatewayUrl = "wss://gateway.discord.gg/?v=10&encoding=json"
     private var websocket: DefaultClientWebSocketSession? = null
     private var sequence = 0
     private var sessionId: String? = null
     private var heartbeatInterval = 0L
     private var resumeGatewayUrl: String? = null
     private var heartbeatJob: Job? = null
-    private var client: HttpClient = HttpClient {
+
+    /** A 4004/4014 close is terminal until the token itself changes. */
+    @Volatile
+    private var authRejected = false
+
+    private var client: HttpClient = HttpClient(OkHttp) {
         install(WebSockets)
+        install(HttpTimeout) {
+            connectTimeoutMillis = 15_000
+        }
     }
     private val json = Json {
         ignoreUnknownKeys = true
@@ -176,7 +184,7 @@ open class DiscordWebSocket(
 
     /** Starts the connection loop if it isn't already running. */
     fun connect() {
-        if (closed) return
+        if (closed || authRejected) return
         synchronized(loopLock) {
             if (connectionLoop?.isActive == true) {
                 logger.info("Gateway connection loop already running.")
@@ -209,15 +217,9 @@ open class DiscordWebSocket(
             var connected = false
             try {
                 logger.info("Connecting to Discord Gateway at $url")
-                val session = client.webSocketSession(url) {
-                    header("User-Agent", "Discord-Android/314013;RNA")
-                    header("Accept-Language", "en-US")
-                    header("Cache-Control", "no-cache")
-                    header("Pragma", "no-cache")
-                }
+                val session = client.webSocketSession(url)
                 websocket = session
                 connected = true
-                backoff = INITIAL_RECONNECT_DELAY.inWholeMilliseconds
                 logger.info("Successfully connected to Discord Gateway.")
                 // Runs until the socket closes or errors, which is the only way
                 // out of an attempt — including the heartbeat watchdog's, which
@@ -233,9 +235,17 @@ open class DiscordWebSocket(
                     }
                 }
                 val reason = session.closeReason.await()
+                val closeCode = reason?.code?.toInt()
                 logger.warning(
-                    "Gateway closed with code: ${reason?.code}, reason: ${reason?.message}",
+                    "Gateway closed with code: $closeCode, reason: ${reason?.message}",
                 )
+                if (closeCode == 4004 || closeCode == 4014) {
+                    authRejected = true
+                    logger.severe(
+                        "Gateway rejected the token ($closeCode ${reason?.message.orEmpty()}); " +
+                            "stopping reconnects until a new token is saved",
+                    )
+                }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (e: Exception) {
@@ -244,12 +254,16 @@ open class DiscordWebSocket(
                 teardownSocket()
             }
 
-            if (closed) break
+            if (closed || authRejected) break
 
             // An attempt that died before it ever opened is evidence the resume
             // URL is stale as often as it is evidence the network is down, and
             // the base gateway will always take a fresh identify.
             if (!connected) forgetSession()
+            // Only a session that actually reached READY earns the fast retry;
+            // resetting on the raw socket opening turned auth failures into a
+            // one-identify-per-second storm.
+            if (sessionId != null) backoff = INITIAL_RECONNECT_DELAY.inWholeMilliseconds
 
             if (immediateRetry) {
                 immediateRetry = false
@@ -323,7 +337,9 @@ open class DiscordWebSocket(
                 val d = this.d ?: return
                 val ready = json.decodeFromJsonElement<Ready>(d)
                 sessionId = ready.sessionId
-                resumeGatewayUrl = ready.resumeGatewayUrl + "/?v=9&encoding=json"
+                resumeGatewayUrl = ready.resumeGatewayUrl
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "$it/?v=10&encoding=json" }
                 logger.info(
                     "Gateway READY: resume_gateway_url updated to $resumeGatewayUrl, " +
                         "session_id updated to $sessionId",
@@ -386,9 +402,9 @@ open class DiscordWebSocket(
 
     private suspend fun sendHeartBeat() {
         logger.info("Gateway: Sending $HEARTBEAT with seq: $sequence")
-        send(
+        sendElement(
             op = HEARTBEAT,
-            d = if (sequence == 0) "null" else sequence.toString(),
+            d = if (sequence == 0) JsonNull else JsonPrimitive(sequence),
         )
     }
 
@@ -398,14 +414,15 @@ open class DiscordWebSocket(
     }
 
     private suspend fun sendIdentify() {
+        if (token.isEmpty()) {
+            authRejected = true
+            logger.warning("Gateway: refusing $IDENTIFY with a blank token")
+            return
+        }
         logger.info("Gateway: Sending $IDENTIFY")
         send(
             op = IDENTIFY,
-            d = token.toIdentifyPayload(
-                os = os,
-                browser = browser,
-                device = device,
-            ),
+            d = token.toIdentifyPayload(),
         )
     }
 
@@ -481,6 +498,15 @@ open class DiscordWebSocket(
         return true
     }
 
+    /** Sends an already-built JSON element, for scalars like the heartbeat seq. */
+    private suspend fun sendElement(op: OpCode, d: JsonElement?): Boolean {
+        val socket = websocket?.takeIf { it.isActive } ?: return false
+        val payload = json.encodeToString(Payload(op = op, d = d))
+        logger.info("Gateway sending payload: ${gatewayPayloadForLog(op, payload)}")
+        socket.send(Frame.Text(payload))
+        return true
+    }
+
     fun close() {
         closed = true
         sessionReady.value = false
@@ -517,7 +543,7 @@ open class DiscordWebSocket(
      */
     suspend fun sendActivity(presence: Presence) {
         lastPresence = presence
-        if (closed) return
+        if (closed || authRejected) return
         // A socket that has gone quiet reports itself open, so it has to be
         // dropped rather than waited on — otherwise this returns "sent" for a
         // presence nobody received.
