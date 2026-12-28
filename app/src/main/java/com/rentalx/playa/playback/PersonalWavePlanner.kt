@@ -150,12 +150,22 @@ internal object PersonalWavePlanner {
 
     /** The exact class of upload that is never a recommendation. */
     private val BANNED_EDITION = Regex(
-        """(?<![\p{L}\p{N}])(?:karaoke|cover|tribute|nightcore|8d|sped ?up|speed ?up|slowed|reverb|""" +
+        """(?<![\p{L}\p{N}])(?:karaoke|cover|tribute|nightcore|8d|8д|sped(?:[ -]?up)?|speed[ -]?up|slowed|slower|reverb|daycore|""" +
             """instrumental|ringtone|mashup|reaction|lyrics? ?video|phonk|brazil|brasil|""" +
             """br ?funk|funk ?brasileiro|tiktok|meme|remix|bootleg|flip|""" +
-            """mixtape|1 ?hour|hour-?long|loop)(?![\p{L}\p{N}])""",
+            """mixtape|1 ?hour|hour-?long|loop|""" +
+            """караоке|кавер\p{L}*|трибьют\p{L}*|найткор\p{L}*|реверб\p{L}*|замедл\p{L}*|ускорен\p{L}*|""" +
+            """спид[ -]?ап\p{L}*|инструментал\p{L}*|ремикс\p{L}*|мэшап\p{L}*|мэш[ -]?ап\p{L}*|""" +
+            """фонк\p{L}*|тикток\p{L}*)(?![\p{L}\p{N}])""",
         RegexOption.IGNORE_CASE,
     )
+
+    /**
+     * A standalone uppercase "AI". Case-sensitive on purpose: the Japanese
+     * singer and ordinary words spelled "Ai" are not neural markers, while a
+     * title or channel that writes the acronym in capitals is one.
+     */
+    private val STANDALONE_AI = Regex("""(?<![\p{L}\p{N}])AI(?![\p{L}\p{N}])""")
 
     /**
      * Artificial-intelligence uploads: generative services, AI covers/voices
@@ -176,7 +186,7 @@ internal object PersonalWavePlanner {
             """|(?<![\p{L}\p{N}])by[ -]ai(?![\p{L}\p{N}])""" +
             """|(?<![\p{L}\p{N}])аи[ -]?(?:кавер|трек|музык|вокал|песн|генерац)\p{L}*""" +
             // Generative services and model names.
-            """|(?<![\p{L}\p{N}])(?:suno|udio|riffusion|musicgen|stable[ -]?audio|aiva|boomy|soundraw|mubert|chatgpt|gpt)(?![\p{L}\p{N}])""" +
+            """|(?<![\p{L}\p{N}])(?:suno|udio|riffusion|musicgen|stable[ -]?audio|aiva|boomy|soundraw|mubert|chatgpt|gpt|elevenlabs|mureka|sonauto)(?![\p{L}\p{N}])""" +
             // Neural / neuro in both alphabets. "Neural" and "neuro" alone only
             // match as words, so "neuralgia" and "neurology" are left alone.
             """|(?<![\p{L}\p{N}])neural(?:[ -]?(?:music|cover|song|voice|vocal|vocals|track|remix|edit|version|generated|net|network|ai)s?)?(?![\p{L}\p{N}])""" +
@@ -194,14 +204,15 @@ internal object PersonalWavePlanner {
     )
 
     /** Whether [text] — a title, artist or album — carries AI-upload markers. */
-    internal fun isAiGeneratedText(text: String): Boolean = AI_EDIT.containsMatchIn(text.lowercase())
+    internal fun isAiGeneratedText(text: String): Boolean =
+        STANDALONE_AI.containsMatchIn(text) || AI_EDIT.containsMatchIn(text.lowercase())
 
     /** Whether [text] — a title or an artist name — marks an edit, re-upload or neural upload. */
     internal fun isBannedEditionText(text: String): Boolean {
         // Lowercased here because Java's IGNORE_CASE folds ASCII only: "Нейросеть"
         // with a capital letter slipped past the Cyrillic markers.
         val lower = text.lowercase()
-        return BANNED_EDITION.containsMatchIn(lower) || AI_EDIT.containsMatchIn(lower)
+        return BANNED_EDITION.containsMatchIn(lower) || isAiGeneratedText(text)
     }
 
     /** Chart and playlist filler, by title. */
@@ -236,11 +247,12 @@ internal object PersonalWavePlanner {
         val radios = mutableListOf<List<Song>>()
 
         for (seed in input.seeds) {
-            if (candidates.size >= input.limit * 3) break
-            // Cancellation is not a failing radio: swallowing it here kept a
-            // station nobody is waiting for alive through every remaining seed
-            // (up to two dozen lookups), after which the abandoned picks were
-            // remembered as already served and the next press was shorter.
+            // Do not stop on raw candidate count: an artist-name search returns
+            // dozens of rows for one act, so the first seed alone crossed the
+            // old `limit * 3` threshold and the planner never asked the rest
+            // of its seeds — leaving one or two tracks after the per-artist
+            // cap. Callers bound [Input.seeds] (sixteen at most) and prefetch
+            // every seed radio in parallel, so asking each one is cheap.
             val tracks = try {
                 radio(seed.song)
             } catch (cancelled: CancellationException) {
@@ -376,7 +388,11 @@ internal object PersonalWavePlanner {
         }
         val artist = normalizedArtistName(song.artist)
         if (AiArtistBlocklist.isBlocked(song.artist) ||
-            song.artists.any { AiArtistBlocklist.isBlocked(it.name) }
+            song.artists.any { ref ->
+                ref.name.isNotBlank() && (
+                    isBannedEditionText(ref.name) || AiArtistBlocklist.isBlocked(ref.name)
+                    )
+            }
         ) {
             return "исполнитель в чёрном списке ИИ" to true
         }

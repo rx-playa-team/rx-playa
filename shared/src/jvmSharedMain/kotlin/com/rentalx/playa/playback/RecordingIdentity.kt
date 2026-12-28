@@ -110,10 +110,55 @@ object RecordingIdentity {
     /** Keeps the first row of each recording across provider ids. */
     fun distinctSongs(songs: Iterable<Song>): List<Song> {
         val out = ArrayList<Song>()
+        val seenIds = HashSet<String>()
+        // Prepare each row once. The old loop re-normalised both sides with
+        // several regexes on every pair, so a few hundred radio rows froze the
+        // main thread long enough for an ANR (seen in #154).
+        val buckets = HashMap<Title, MutableList<Prepared>>()
         for (song in songs) {
-            if (out.none { sameRecording(it, song) }) out += song
+            val prepared = prepare(song)
+            val id = song.videoId
+            if (id.isNotBlank() && id in seenIds) continue
+            val bucket = buckets.getOrPut(prepared.title) { ArrayList() }
+            if (bucket.any { samePrepared(prepared, it) }) continue
+            if (id.isNotBlank()) seenIds += id
+            bucket += prepared
+            out += song
         }
         return out
+    }
+
+    private class Prepared(
+        val title: Title,
+        val artists: Set<String>,
+        val durationMs: Long,
+        val isExplicit: Boolean?,
+    )
+
+    private fun prepare(song: Song): Prepared = Prepared(
+        title = title(song.title, song.artist),
+        artists = artistNames(song),
+        durationMs = song.durationMillis(),
+        isExplicit = song.isExplicit,
+    )
+
+    private fun samePrepared(left: Prepared, right: Prepared): Boolean {
+        if (left.title.core.isBlank() || left.title.core != right.title.core ||
+            left.title.versions != right.title.versions
+        ) return false
+        if (left.isExplicit != null && right.isExplicit != null &&
+            left.isExplicit != right.isExplicit
+        ) return false
+        val da = left.durationMs
+        val db = right.durationMs
+        if (left.artists.isEmpty() || right.artists.isEmpty()) {
+            return da <= 0L || db <= 0L || abs(da - db) <= 30_000L
+        }
+        val share = left.artists.any { a ->
+            right.artists.any { b -> sameArtistName(a, b) }
+        }
+        if (!share) return false
+        return da <= 0L || db <= 0L || abs(da - db) <= 30_000L
     }
 
     private val WHITESPACE = Regex("""\s+""")

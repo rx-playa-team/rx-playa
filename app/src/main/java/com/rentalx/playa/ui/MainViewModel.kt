@@ -2426,7 +2426,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .filter { it.song.videoId.isNotBlank() && !isUnwantedWaveUpload(it.song) }
             .sortedByDescending { it.score }
             .take(TASTE_ARTIST_POOL)
-        if (taste.size < MIN_TASTE_TRACKS) return clean
+        if (taste.size < MIN_TASTE_TRACKS) {
+            // Generic recommendation shelves are YouTube's audience-wide mix
+            // for a guest and read as random music; without a taste profile
+            // there is nothing to personalise them with, so leave them out
+            // instead of showing cumbia next to a phonk library.
+            return clean.filterNot { it.looksLikeRecommendations() }
+        }
         val disliked = TrackRatingStore.dislikedSongs()
         return clean.mapNotNull { shelf ->
             if (!shelf.looksLikeRecommendations()) return@mapNotNull shelf
@@ -3793,6 +3799,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          */
         private val RECOMMENDATION_TITLES = listOf(
             "тренд", "trending", "для вас", "for you", "хит", "chart", "чарт", "топ",
+            // YouTube's "Mixed for you" shelf (localised in the raw feed).
+            "mixed for you", "миксы для вас", "миксы из треков",
+            "dành riêng cho bạn", "ミックス", "für dich gemixt", "mixes para ti",
+            "mix pour vous", "mix per te", "mixes para você", "campuran untuk anda",
+            "맞춤 믹스", "mixy dla ciebie", "sizin için karışık", "為你精選", "为你精选",
+            "מיקסים עבורך", "आपके लिए मिक्स",
         )
 
         /** How many Spotify tracks are looked up on YouTube Music at once. */

@@ -13,6 +13,7 @@ import com.rentalx.playa.playback.WAVE_TARGET_UPCOMING
 import com.rentalx.playa.playback.WaveSession
 import com.rentalx.playa.playback.asRxWaveTrack
 import com.rentalx.playa.playback.isRxWaveTrack
+import com.rentalx.playa.playback.pickWaveFallbackSeed
 import com.rentalx.playa.playback.queueRefillDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -152,5 +153,29 @@ class RxWaveOverhaulTest {
         WaveMemory.remember(listOf(tracks.first()), nowMs = 1_000_200L)
         val updatedTwo = WaveMemory.recentlyServedWindow(limit = 2, nowMs = 1_000_300L)
         assertEquals(setOf("w5", "w1"), updatedTwo.videoIds)
+    }
+
+    @Test
+    fun `fallback seed skips unwanted and recently served rows so repeat presses differ`() {
+        WaveMemory.resetForTest()
+        val ai = song("ai1", "Summer Dance", "Suno AI")
+        val fresh1 = song("f1", "First", "Artist One")
+        val fresh2 = song("f2", "Second", "Artist Two")
+        val recent = song("f3", "Third", "Artist Three")
+        WaveMemory.remember(listOf(recent), nowMs = 1_000_000L)
+        val candidates = listOf(ai, recent, fresh1, fresh2)
+        val first = pickWaveFallbackSeed(
+            candidates = candidates,
+            recent = WaveMemory.recentlyServed(nowMs = 1_000_100L),
+            disliked = emptyList(),
+        )
+        assertEquals("f1", first?.videoId)
+        WaveMemory.remember(listOf(requireNotNull(first)), nowMs = 1_000_200L)
+        val second = pickWaveFallbackSeed(
+            candidates = candidates,
+            recent = WaveMemory.recentlyServed(nowMs = 1_000_300L),
+            disliked = emptyList(),
+        )
+        assertEquals("f2", second?.videoId)
     }
 }

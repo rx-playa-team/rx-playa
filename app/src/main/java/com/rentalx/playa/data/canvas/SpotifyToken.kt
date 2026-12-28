@@ -168,6 +168,17 @@ internal object SpotifyToken {
                         // after the onPageStarted injection ran.
                         view.evaluateJavascript(HOOK_SCRIPT, null)
                     }
+
+                    override fun onRenderProcessGone(
+                        view: WebView,
+                        detail: android.webkit.RenderProcessGoneDetail,
+                    ): Boolean {
+                        // Returning false makes the framework kill the whole
+                        // app when the offscreen renderer dies; treat it as a
+                        // failed harvest instead (same as PoTokenWebView).
+                        if (!deferred.isCompleted) deferred.complete(null)
+                        return true
+                    }
                 }
                 loadUrl("https://open.spotify.com/")
             }

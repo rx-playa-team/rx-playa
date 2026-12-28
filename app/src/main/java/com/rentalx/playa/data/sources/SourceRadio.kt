@@ -7,6 +7,8 @@ import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.data.model.normalizedArtistName
 import com.rentalx.playa.data.personalization.WaveMemory
 import com.rentalx.playa.data.settings.AppSettings
+import com.rentalx.playa.data.soundcloud.SoundCloudPlaylistImporter
+import com.rentalx.playa.data.soundcloud.toSearchSong
 import com.rentalx.playa.data.yandex.YandexMusicApi
 import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.QueueBuilder
@@ -43,7 +45,25 @@ object SourceRadio {
     private const val PER_SOURCE_TIMEOUT_MS = 3_000L
 
     /** Ceiling for Yandex's recording-level similarity and track station. */
-    private const val TRACK_SIMILAR_TIMEOUT_MS = 2_500L
+    private const val TRACK_SIMILAR_TIMEOUT_MS = 1_500L
+
+    /**
+     * After a timeout or a network error Yandex's similar list is not asked
+     * again for this long. Without it every seed of a wave pays the full
+     * timeout before the source fallback is reached, which is what made the
+     * station crawl or come back empty when the network blocks Yandex.
+     */
+    private const val YANDEX_SIMILAR_BACKOFF_MS = 2 * 60 * 1000L
+
+    @Volatile
+    private var yandexSimilarRefusedUntilMs = 0L
+
+    internal fun yandexSimilarAvailable(now: Long = System.currentTimeMillis()): Boolean =
+        now >= yandexSimilarRefusedUntilMs
+
+    internal fun resetYandexSimilarBackoffForTest() {
+        yandexSimilarRefusedUntilMs = 0L
+    }
 
     /**
      * Sources asked for one seed.
@@ -199,25 +219,41 @@ object SourceRadio {
         cache[cacheKey]?.let { (at, rows) ->
             if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
         }
+        if (!yandexSimilarAvailable(now)) return emptyList()
         val api = YandexMusicApi()
         // Recording-level similarity only. The rotor's `track:<id>` station is
         // deliberately not asked: for a niche track Yandex can answer with the
         // account's personal wave instead, pouring unrelated pop/rap into a
         // phonk track station. `similarTracks` follows the actual recording
         // graph and returned clean phonk rows for ANIMESTAR.
-        val rows = withTimeoutOrNull(TRACK_SIMILAR_TIMEOUT_MS) {
+        var failed = false
+        val fetched = withTimeoutOrNull(TRACK_SIMILAR_TIMEOUT_MS) {
             runCatching { api.similarTracks(token, trackId) }
                 .onFailure {
                     if (it is CancellationException) throw it
+                    failed = true
                     TrackLog.d("Playa", "track wave: Yandex similar failed: ${it.message}")
                 }
-                .getOrDefault(emptyList())
-        }.orEmpty()
+                .getOrNull()
+        }
+        if (fetched == null) {
+            failed = true
+            TrackLog.d(
+                "Playa",
+                "track wave: Yandex similar timed out after ${TRACK_SIMILAR_TIMEOUT_MS}ms",
+            )
+        }
+        val rows = fetched.orEmpty()
             .map { it.toSourceSong(configId) }
             .filterNot { isUnwantedWaveUpload(it) }
             .filterNot { RecordingIdentity.sameRecording(seed, it) }
             .let(RecordingIdentity::distinctSongs)
             .take(fetchLimit)
+        if (failed) {
+            yandexSimilarRefusedUntilMs = System.currentTimeMillis() + YANDEX_SIMILAR_BACKOFF_MS
+        } else if (rows.isNotEmpty()) {
+            yandexSimilarRefusedUntilMs = 0L
+        }
         TrackLog.d("Playa", "track wave: Yandex similar → ${rows.size} tracks")
         if (rows.isNotEmpty()) {
             if (cache.size > 32) cache.clear()
@@ -244,12 +280,12 @@ object SourceRadio {
         // never offer anything fresh. Cached rows stay wide; the recent window
         // is applied when answering so each refill sees the next fresh rows.
         val fetchLimit = (limit * 3).coerceAtLeast(36)
-        val cacheKey = "$query|$fetchLimit"
+        val cacheKey = "$query|${seed.videoId}|${seed.title.lowercase()}|$fetchLimit"
         val now = System.currentTimeMillis()
         cache[cacheKey]?.let { (at, rows) ->
             if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
         }
-        val rows = coroutineScope {
+        val (primaryRows, cloudRows) = coroutineScope {
             val nonYouTube = SourceRegistry.active()
                 .filter { it.kind != SourceKind.YOUTUBE }
                 .sortedBy { it.kind.rank }
@@ -257,7 +293,7 @@ object SourceRadio {
                 val until = slowSources[source.configId] ?: 0L
                 now >= until
             }
-            fastSources.ifEmpty { nonYouTube }
+            val sourceJobs = fastSources.ifEmpty { nonYouTube }
                 .take(SOURCES_PER_SEED)
                 .map { source ->
                     async {
@@ -276,22 +312,101 @@ object SourceRadio {
                         rows
                     }
                 }
-                .awaitAll()
-                .flatten()
-        }.filterNot { isUnwantedWaveUpload(it) }
-            // A source search by artist name can return rows credited to
-            // somebody else (sponsored results, mismatched search hits);
-            // Radio recommendations stay with the seed's artists.
-            .filter { candidate ->
-                artist.isBlank() || TrackMatcher.sharesArtist(artist, candidate.artist)
+            // SoundCloud is playable natively but is not a playback source in
+            // SourceRegistry. It is only a fallback: asking it together with
+            // the real sources keeps a wave alive when they are refused, but
+            // its rows are kept out of the result whenever the lossless-capable
+            // sources already answered enough (otherwise the station turns
+            // into a lossy SoundCloud list and FLAC/Lossless disappears).
+            val soundCloudJob = async {
+                withTimeoutOrNull(timeoutMs) {
+                    runCatching {
+                        SoundCloudPlaylistImporter.search(query, fetchLimit)
+                            .filterNot { it.aiTagged }
+                            .mapIndexed { index, track -> track.toSearchSong(index) }
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        TrackLog.d("Playa", "wave radio: SoundCloud failed: ${it.message}")
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
             }
-            .filterNot { RecordingIdentity.sameRecording(seed, it) }
-            .let(RecordingIdentity::distinctSongs)
-
-        TrackLog.d("Playa", "wave radio: \"$query\" → ${rows.size} tracks from non-YouTube sources")
+            // SoundCloud's own related graph nominates neighbouring artists
+            // rather than more uploads by the seed's act — the difference
+            // between a one-artist list and a station when YouTube and Yandex
+            // are unreachable.
+            val relatedJob = async {
+                soundCloudRelated(seed, fetchLimit, timeoutMs)
+            }
+            val registryResults = sourceJobs.awaitAll().flatten()
+            val soundCloudSearchResults = soundCloudJob.await()
+            val soundCloudRelatedResults = relatedJob.await()
+            val cleanedPrimary = registryResults
+                .filterNot { isUnwantedWaveUpload(it) }
+                // A source search by artist name can return rows credited to
+                // somebody else (sponsored results, mismatched search hits);
+                // Radio recommendations stay with the seed's artists.
+                .filter { candidate ->
+                    artist.isBlank() || TrackMatcher.sharesArtist(artist, candidate.artist)
+                }
+                .filterNot { RecordingIdentity.sameRecording(seed, it) }
+            val cleanedCloud = (soundCloudSearchResults + soundCloudRelatedResults)
+                .filterNot { isUnwantedWaveUpload(it) }
+                .filterNot { it.videoId == seed.videoId }
+                .filterNot { RecordingIdentity.sameRecording(seed, it) }
+            cleanedPrimary to cleanedCloud
+        }
+        val primarySufficient = primaryRows.size >= limit
+        val cloudCap = if (primaryRows.isEmpty()) cloudRows.size else {
+            (limit - primaryRows.size).coerceAtLeast(0)
+        }
+        val cloudTaken = cloudRows.take(cloudCap)
+        val rows = RecordingIdentity.distinctSongs(primaryRows + cloudTaken)
+        TrackLog.d(
+            "Playa",
+            "wave radio: \"$query\" → primary=${primaryRows.size} cloud=${cloudRows.size} " +
+                "cloudTaken=${cloudTaken.size} kept=${rows.size} " +
+                "(${if (primarySufficient) "primary" else if (primaryRows.isEmpty()) "cloud" else "mixed"})",
+        )
         if (cache.size > 32) cache.clear()
         cache[cacheKey] = now to rows
         return freshRelated(rows, limit)
+    }
+
+    /** SoundCloud related tracks for [seed], matched by id or by a strict search. */
+    private suspend fun soundCloudRelated(seed: Song, limit: Int, timeoutMs: Long): List<Song> =
+        withTimeoutOrNull(timeoutMs) {
+            val trackId = runCatching {
+                soundCloudTrackId(seed) ?: run {
+                    val query = listOf(seed.artist, seed.title)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .take(100)
+                    if (query.isBlank()) return@run null
+                    val candidates = SoundCloudPlaylistImporter.search(query, 10)
+                        .filterNot { it.aiTagged }
+                        .mapIndexed { index, track -> track.toSearchSong(index) }
+                    candidates.firstOrNull {
+                        RecordingIdentity.sameRecording(seed, it) &&
+                            TrackMatcher.sharesArtist(seed.artist, it.artist)
+                    }?.let(::soundCloudTrackId)
+                }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                TrackLog.d("Playa", "wave radio: SoundCloud related seed failed: ${it.message}")
+            }.getOrNull() ?: return@withTimeoutOrNull emptyList()
+            runCatching {
+                SoundCloudPlaylistImporter.related(trackId, limit)
+                    .mapIndexed { index, track -> track.toSearchSong(index) }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                TrackLog.d("Playa", "wave radio: SoundCloud related failed: ${it.message}")
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+
+    private fun soundCloudTrackId(song: Song): String? {
+        val prefix = "soundcloud:tracks:"
+        if (!song.videoId.startsWith(prefix)) return null
+        return song.videoId.removePrefix(prefix).takeIf { it.matches(Regex("[0-9]+")) }
     }
 
     /** Cached artist rows have a fixed order; keep only those outside the recent window. */

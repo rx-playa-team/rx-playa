@@ -34,6 +34,16 @@ object AndroidStreamHooks {
                     else -> Log.e(tag, message, error)
                 }
             }
+        } else if (BuildConfig.DIAG_LOG) {
+            val logger = java.util.logging.Logger.getLogger("Playa")
+            TrackLog.echo = { level, tag, message, error ->
+                val text = if (error != null) {
+                    "$level $tag: $message\n${error.stackTraceToString()}"
+                } else {
+                    "$level $tag: $message"
+                }
+                logger.info(text)
+            }
         }
         TrackLog.sourcesLine = {
             "sources: substitution=${SourceResolver.canSubstituteForYouTube()} " +
@@ -46,7 +56,7 @@ object AndroidStreamHooks {
             )
         }
         StreamResolver.maxKbps = { AppSettings.effectiveAudioQuality.maxKbps }
-        InnerTubeXResolver.debugLogging = BuildConfig.DEBUG
+        InnerTubeXResolver.debugLogging = BuildConfig.DEBUG || BuildConfig.DIAG_LOG
     }
 
     /** What `InnerTubeXResolver.init(context)` did when it lived in the app. */

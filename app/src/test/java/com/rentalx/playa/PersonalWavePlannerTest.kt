@@ -399,6 +399,43 @@ class PersonalWavePlannerTest {
     }
 
     @Test
+    fun `a verbose first radio does not starve the other seeds`() {
+        // SoundCloud artist search answers one seed with dozens of same-act
+        // rows. The old candidates-size break stopped after that seed, so the
+        // per-artist cap left a station of one or two tracks (#112).
+        val seeds = listOf("Alpha", "Bravo", "Charlie", "Delta").map { artist ->
+            song("seed-$artist", "Seed $artist", artist, 180)
+        }
+        fun rowsFor(seed: Song): List<Song> = (1..40).map { index ->
+            song("${seed.videoId}-$index", "Track $index", seed.artist, 180)
+        }
+        val result = runBlocking {
+            PersonalWavePlanner.plan(
+                input = PersonalWavePlanner.Input(
+                    seeds = seeds.map { PersonalWavePlanner.Seed(it, liked = true) },
+                    likedRecordings = emptySet(),
+                    likedArtists = seeds.associate { normalizedArtistName(it.artist) to 1.0 },
+                    historyArtists = emptySet(),
+                    dislikedArtists = emptySet(),
+                    dislikedRecordings = emptySet(),
+                    limit = 8,
+                    random = kotlin.random.Random(1),
+                    allowRepeats = false,
+                ),
+                radio = { seed -> rowsFor(seed) },
+            )
+        }
+        assertEquals("every seed should be asked", 4, result.seedsAsked.size)
+        assertEquals("eight rows should be picked", 8, result.picks.size)
+        val artists = result.picks.map { normalizedArtistName(it.song.artist) }.toSet()
+        assertEquals(
+            "all four seeded artists should contribute",
+            seeds.map { normalizedArtistName(it.artist) }.toSet(),
+            artists,
+        )
+    }
+
+    @Test
     fun `a history artist nominated by one radio passes when several radios answered`() {
         val seedA = song("sa", "Seed A", "Liked A", 180)
         val seedB = song("sb", "Seed B", "Liked B", 180)

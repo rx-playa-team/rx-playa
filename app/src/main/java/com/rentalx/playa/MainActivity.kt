@@ -294,6 +294,7 @@ import com.rentalx.playa.playback.hasYouTubeOriginal
 import com.rentalx.playa.playback.loadAutoplayTracks
 import com.rentalx.playa.playback.loadPersonalWave
 import com.rentalx.playa.playback.loadTrackWave
+import com.rentalx.playa.playback.pickWaveFallbackSeed
 import com.rentalx.playa.playback.OfflineWave
 import com.rentalx.playa.playback.PersonalWavePlanner
 import com.rentalx.playa.playback.WaveSession
@@ -502,6 +503,9 @@ private const val QUICK_WAVE_TIMEOUT_MS = 2_500L
 private const val PERSONAL_WAVE_START_TRACKS = 8
 private const val PERSONAL_WAVE_START_SEEDS = 6
 private const val PERSONAL_WAVE_START_TIMEOUT_MS = 4_000L
+
+/** How long RX Wave waits for a station before starting a fallback seed at once. */
+private const val PERSONAL_WAVE_FIRST_AUDIO_WAIT_MS = 350L
 private const val PERSONAL_WAVE_TRACKS_FOR_TRACK = 25
 
 private fun shelfItemSong(item: ShelfItem): Song? =
@@ -2108,12 +2112,14 @@ private fun PlayaApp(
         val initialQueue = (0 until controller.mediaItemCount).map { controller.getMediaItemAt(it).toSong() }
         val existingQueue = initialQueue.ifEmpty { listOf(seed) }
         val waveTracks = runCatching {
-            loadTrackWave(
-                seed = seed,
-                existing = existingQueue,
-                limit = INITIAL_RADIO_TRACKS,
-                stationName = stationName,
-            )
+            withContext(Dispatchers.Default) {
+                loadTrackWave(
+                    seed = seed,
+                    existing = existingQueue,
+                    limit = INITIAL_RADIO_TRACKS,
+                    stationName = stationName,
+                )
+            }
         }.onFailure {
             if (it is CancellationException) throw it
         }.getOrDefault(emptyList())
@@ -2121,11 +2127,13 @@ private fun PlayaApp(
             waveTracks
         } else {
             runCatching {
-                loadAutoplayTracks(
-                    existing = existingQueue,
-                    seedSong = seed,
-                    limit = INITIAL_RADIO_TRACKS,
-                )
+                withContext(Dispatchers.Default) {
+                    loadAutoplayTracks(
+                        existing = existingQueue,
+                        seedSong = seed,
+                        limit = INITIAL_RADIO_TRACKS,
+                    )
+                }
             }.onFailure {
                 if (it is CancellationException) throw it
             }.getOrNull()?.getOrNull().orEmpty().map { it.asRxWaveTrack(stationName) }
@@ -2202,11 +2210,13 @@ private fun PlayaApp(
                     // seed track — leaving the app to watch a video instead.
                     QueueSource(stationName, PlaybackSourceType.QUEUE),
                 ).copy(radioName = stationName)
-                val related = loadAutoplayTracks(
-                    existing = listOf(seed),
-                    seedSong = seed,
-                    limit = INITIAL_RADIO_TRACKS,
-                ).getOrElse {
+                val related = withContext(Dispatchers.Default) {
+                    loadAutoplayTracks(
+                        existing = listOf(seed),
+                        seedSong = seed,
+                        limit = INITIAL_RADIO_TRACKS,
+                    )
+                }.getOrElse {
                     if (request == playRequestGeneration) {
                         Toast.makeText(context, R.string.couldnt_load_tracks, Toast.LENGTH_SHORT).show()
                     }
@@ -2277,13 +2287,15 @@ private fun PlayaApp(
                     .map { it.mediaId }
                 waveBuild = scope.launch {
                     val waveTracks = runCatching {
-                        loadTrackWave(
-                            seed = song,
-                            existing = listOf(song),
-                            limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
-                            stationName = stationName,
-                            expandNeighbors = false,
-                        )
+                        withContext(Dispatchers.Default) {
+                            loadTrackWave(
+                                seed = song,
+                                existing = listOf(song),
+                                limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
+                                stationName = stationName,
+                                expandNeighbors = false,
+                            )
+                        }
                     }.onFailure {
                         if (it is CancellationException) throw it
                     }.getOrDefault(emptyList()).ifEmpty {
@@ -2291,11 +2303,13 @@ private fun PlayaApp(
                         // station from the personal rotor/planner instead of
                         // giving up or replaying its recent window.
                         runCatching {
-                            loadAutoplayTracks(
-                                existing = listOf(seed),
-                                seedSong = seed,
-                                limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
-                            ).getOrNull().orEmpty().map { it.asRxWaveTrack(stationName) }
+                            withContext(Dispatchers.Default) {
+                                loadAutoplayTracks(
+                                    existing = listOf(seed),
+                                    seedSong = seed,
+                                    limit = PERSONAL_WAVE_TRACKS_FOR_TRACK,
+                                )
+                            }.getOrNull().orEmpty().map { it.asRxWaveTrack(stationName) }
                         }.onFailure {
                             if (it is CancellationException) throw it
                         }.getOrDefault(emptyList())
@@ -2468,6 +2482,7 @@ private fun PlayaApp(
         waveBuild?.cancel()
         waveBuild = scope.launch {
             if (refusedByHost()) return@launch
+            val waveStartedAtMs = System.currentTimeMillis()
             WaveSession.setPersonal()
             val profile = personalizedHome.profile
             val offline = AudioCache.isOffline()
@@ -2525,61 +2540,139 @@ private fun PlayaApp(
                     activeRadioSeed = offlineWave.first().videoId to RX_WAVE_RADIO_NAME
                     return@launch
                 }
-            } else {
-                // Taste-graph planner only. Yandex's personal rotor used to run
-                // in a race here and win on speed, but its eclectic My Wave
-                // poured unrelated Russian pop/rap into RX Wave — the station
-                // is supposed to follow the listener's likes instead.
-                val station = withTimeoutOrNull(PERSONAL_WAVE_START_TIMEOUT_MS) {
+            }
+            // The station takes network time; when the network is slow or one
+            // catalogue is blocked, waiting for it left the listener staring at
+            // the button for four seconds and then often starting one fixed
+            // fallback row. Pick a fresh fallback seed now, start it at once,
+            // and let the station append itself when it arrives.
+            val quickSeed = pickWaveFallbackSeed(
+                candidates = buildList {
+                    addAll(homeFallback)
+                    addAll(player.queue)
+                    player.song?.let { add(it) }
+                    addAll(liked)
+                    addAll(fallbackDownloads)
+                    addAll(effectiveProfile.tracks.sortedByDescending { it.score }.map { it.song })
+                },
+                recent = recentServed,
+                disliked = disliked,
+            )
+            if (offline) {
+                if (quickSeed == null) {
+                    showQueueNotice(context.getString(R.string.couldnt_load_tracks))
+                    return@launch
+                }
+                val waveSeed = quickSeed.asRxWaveTrack(RX_WAVE_RADIO_NAME)
+                WaveMemory.remember(listOf(waveSeed))
+                activeController.beginRadioQueue()
+                activeController.playSongs(listOf(waveSeed), 0)
+                activeController.commitRadioQueue()
+                activeRadioSeed = waveSeed.videoId to RX_WAVE_RADIO_NAME
+                return@launch
+            }
+            // Taste-graph planner only. Yandex's personal rotor used to run
+            // in a race here and win on speed, but its eclectic My Wave
+            // poured unrelated Russian pop/rap into RX Wave — the station
+            // is supposed to follow the listener's likes instead.
+            val stationDeferred = async {
+                withTimeoutOrNull(PERSONAL_WAVE_START_TIMEOUT_MS) {
                     runCatching {
-                        loadPersonalWave(
-                            profile = effectiveProfile,
-                            disliked = disliked,
-                            exclude = player.queue,
-                            limit = PERSONAL_WAVE_START_TRACKS,
-                            seedBudget = PERSONAL_WAVE_START_SEEDS,
-                            expandNeighbors = false,
-                            usePersonalRotor = false,
-                        )
+                        withContext(Dispatchers.Default) {
+                            loadPersonalWave(
+                                profile = effectiveProfile,
+                                disliked = disliked,
+                                exclude = player.queue + listOfNotNull(quickSeed),
+                                limit = PERSONAL_WAVE_START_TRACKS,
+                                seedBudget = PERSONAL_WAVE_START_SEEDS,
+                                expandNeighbors = false,
+                                usePersonalRotor = false,
+                            )
+                        }
                     }.onFailure {
                         if (it is CancellationException) throw it
                     }.getOrNull()?.getOrNull().orEmpty()
                         .map { it.asRxWaveTrack() }
                 }.orEmpty()
-                if (request != playRequestGeneration) return@launch
-                if (station.isNotEmpty()) {
-                    WaveMemory.remember(station)
-                    activeController.beginRadioQueue()
-                    activeController.playSongs(station, 0)
-                    activeController.commitRadioQueue()
-                    activeRadioSeed = station.first().videoId to RX_WAVE_RADIO_NAME
-                    return@launch
-                }
             }
-            // Both recommendation sources stayed silent: start from a home-feed
-            // recommendation, then what is queued/playing, and only last a like.
-            val seed = homeFallback.firstOrNull()
-                ?: player.queue.firstOrNull()
-                ?: player.song
-                ?: effectiveProfile.tracks
-                    .filter { track ->
-                        track.song.videoId.isNotBlank() && track.song.title.isNotBlank() &&
-                            track.song.artist.isNotBlank()
-                    }
-                    .minByOrNull { it.lastPlayedAtMs ?: 0L }
-                    ?.song
-                ?: liked.firstOrNull()
-                ?: fallbackDownloads.firstOrNull()
-            if (seed == null) {
-                showQueueNotice(context.getString(R.string.couldnt_load_tracks))
+            val quickStation = withTimeoutOrNull(PERSONAL_WAVE_FIRST_AUDIO_WAIT_MS) {
+                stationDeferred.await()
+            }.orEmpty()
+            if (request != playRequestGeneration) {
+                stationDeferred.cancel()
                 return@launch
             }
-            val waveSeed = seed.asRxWaveTrack(RX_WAVE_RADIO_NAME)
-            WaveMemory.remember(listOf(waveSeed))
-            activeController.beginRadioQueue()
-            activeController.playSongs(listOf(waveSeed), 0)
-            activeController.commitRadioQueue()
-            activeRadioSeed = waveSeed.videoId to RX_WAVE_RADIO_NAME
+            if (quickStation.isNotEmpty()) {
+                TrackLog.d(
+                    "Playa",
+                    "personal wave: station=${quickStation.size} ready in " +
+                        "${System.currentTimeMillis() - waveStartedAtMs}ms",
+                )
+                WaveMemory.remember(quickStation)
+                activeController.beginRadioQueue()
+                activeController.playSongs(quickStation, 0)
+                activeController.commitRadioQueue()
+                activeRadioSeed = quickStation.first().videoId to RX_WAVE_RADIO_NAME
+                return@launch
+            }
+            if (quickSeed != null) {
+                val waveSeed = quickSeed.asRxWaveTrack(RX_WAVE_RADIO_NAME)
+                WaveMemory.remember(listOf(waveSeed))
+                activeController.beginRadioQueue()
+                activeController.playSongs(listOf(waveSeed), 0)
+                activeController.commitRadioQueue()
+                activeRadioSeed = waveSeed.videoId to RX_WAVE_RADIO_NAME
+                TrackLog.d(
+                    "Playa",
+                    "personal wave: fallback seed ${waveSeed.videoId} started after " +
+                        "${System.currentTimeMillis() - waveStartedAtMs}ms, station pending",
+                )
+                val station = stationDeferred.await()
+                if (request == playRequestGeneration && station.isNotEmpty()) {
+                    val existing = (0 until activeController.mediaItemCount)
+                        .map { activeController.getMediaItemAt(it).toSong() }
+                    val fresh = station.filterNot { candidate ->
+                        existing.any { QueueBuilder.isSameRecording(it, candidate) }
+                    }
+                    if (fresh.isNotEmpty() &&
+                        activeController.currentMediaItem?.mediaId == waveSeed.videoId
+                    ) {
+                        WaveMemory.remember(fresh)
+                        activeController.addMediaItems(
+                            activeController.mediaItemCount,
+                            fresh.map { it.toMediaItem() },
+                        )
+                        activeController.commitRadioQueue()
+                        TrackLog.d(
+                            "Playa",
+                            "personal wave: appended ${fresh.size} station rows after " +
+                                "${System.currentTimeMillis() - waveStartedAtMs}ms",
+                        )
+                    }
+                } else {
+                    TrackLog.d(
+                        "Playa",
+                        "personal wave: station empty after ${System.currentTimeMillis() - waveStartedAtMs}ms",
+                    )
+                }
+                return@launch
+            }
+            val station = stationDeferred.await()
+            if (request != playRequestGeneration) return@launch
+            if (station.isNotEmpty()) {
+                TrackLog.d(
+                    "Playa",
+                    "personal wave: station=${station.size} ready in " +
+                        "${System.currentTimeMillis() - waveStartedAtMs}ms",
+                )
+                WaveMemory.remember(station)
+                activeController.beginRadioQueue()
+                activeController.playSongs(station, 0)
+                activeController.commitRadioQueue()
+                activeRadioSeed = station.first().videoId to RX_WAVE_RADIO_NAME
+                return@launch
+            }
+            showQueueNotice(context.getString(R.string.couldnt_load_tracks))
         }
     }
     val addToQueue: (Song) -> Unit = { song ->

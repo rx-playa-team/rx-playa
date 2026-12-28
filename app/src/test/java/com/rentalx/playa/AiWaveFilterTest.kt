@@ -54,12 +54,23 @@ class AiWaveFilterTest {
         assertTrue(PersonalWavePlanner.isBannedEditionText("Neuro cover"))
         assertTrue(PersonalWavePlanner.isBannedEditionText("Neuro"))
         assertTrue(PersonalWavePlanner.isBannedEditionText("Neuro music"))
+        // Issue #112 follow-up: uploads whose titles use the short edit words
+        // and Russian markers slipped into the wave and read as neural slop.
+        assertTrue(PersonalWavePlanner.isBannedEditionText("to dream to never dream (sped)"))
+        assertTrue(PersonalWavePlanner.isBannedEditionText("Slower"))
+        assertTrue(PersonalWavePlanner.isBannedEditionText("Track (инструментал slower)"))
+        assertTrue(PersonalWavePlanner.isBannedEditionText("Песня (замедлено)"))
+        assertTrue(PersonalWavePlanner.isBannedEditionText("Ускоренная версия"))
+        assertTrue(PersonalWavePlanner.isBannedEditionText("Кавер на песню"))
+        assertTrue(PersonalWavePlanner.isBannedEditionText("AI"))
+        assertTrue(PersonalWavePlanner.isBannedEditionText("Summer Dance AI"))
     }
 
     @Test
     fun `AI-only markers stay separate from ordinary edit words`() {
         assertTrue(PersonalWavePlanner.isAiGeneratedText("Something Suno"))
         assertTrue(PersonalWavePlanner.isAiGeneratedText("Нейротрек"))
+        assertTrue(PersonalWavePlanner.isAiGeneratedText("AI"))
         assertFalse(PersonalWavePlanner.isAiGeneratedText("Restlessness (Slowed + Reverb)"))
         assertFalse(PersonalWavePlanner.isAiGeneratedText("All I Need (Remix)"))
     }
@@ -89,6 +100,15 @@ class AiWaveFilterTest {
         // seed's, which is exactly how a cover credited to the same act leaked.
         assertTrue(isUnwantedWaveUpload(song("Restlessness (AI cover)", "Sewerslvt")))
         assertTrue(isUnwantedWaveUpload(song("Summer Dance", "Suno AI")))
+        assertTrue(isUnwantedWaveUpload(song("Summer Dance", "AI")))
+        assertTrue(isUnwantedWaveUpload(song("Summer Dance (sped)", "Singer")))
+        assertTrue(
+            isUnwantedWaveUpload(
+                song("Summer Dance", "Singer").copy(
+                    artists = listOf(com.rentalx.playa.data.model.ArtistRef("AI")),
+                ),
+            ),
+        )
         assertFalse(isUnwantedWaveUpload(song("Restlessness", "Sewerslvt")))
     }
 

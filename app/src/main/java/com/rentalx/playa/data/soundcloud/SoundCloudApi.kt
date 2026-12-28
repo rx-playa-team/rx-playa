@@ -73,6 +73,20 @@ internal object SoundCloudApi {
             }
         }.jsonObject
 
+    /** Tracks SoundCloud places next to a track, for the wave fallback. */
+    suspend fun relatedTracks(trackId: String, limit: Int): JsonObject {
+        require(trackId.matches(Regex("[0-9]+"))) { "Invalid SoundCloud track id" }
+        return requestWithClientId { clientId ->
+            API_BASE.toHttpUrl().newBuilder()
+                .addPathSegment("tracks")
+                .addPathSegment(trackId)
+                .addPathSegment("related")
+                .addQueryParameter("client_id", clientId)
+                .addQueryParameter("limit", limit.coerceIn(1, 50).toString())
+                .build()
+        }.jsonObject
+    }
+
     suspend fun userCollection(userId: String, collection: String, continuation: String?): JsonObject {
         require(userId.matches(Regex("[0-9]+")) && collection in setOf("playlists", "likes"))
         return requestWithClientId { clientId ->
@@ -165,8 +179,8 @@ internal object SoundCloudApi {
         IOException("SoundCloud temporarily failed ($code)")
 
     private const val API_BASE = "https://api-v2.soundcloud.com/"
-    private const val REQUEST_TIMEOUT_SECONDS = 12L
-    private const val MAX_REQUEST_ATTEMPTS = 3
+    private const val REQUEST_TIMEOUT_SECONDS = 6L
+    private const val MAX_REQUEST_ATTEMPTS = 2
     private const val RETRY_DELAY_MS = 250L
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/141.0 Mobile Safari/537.36"

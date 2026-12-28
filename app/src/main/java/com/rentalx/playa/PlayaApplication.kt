@@ -63,6 +63,11 @@ class PlayaApplication : Application(), SingletonImageLoader.Factory, Configurat
     @kotlin.OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
+        // WebView's renderer runs as an isolated process and Android still binds
+        // this Application class there. Touching credential-protected prefs from
+        // an isolated process throws (no UserManager), which killed the renderer
+        // and surfaced as a crash while a PoToken/Spotify/login WebView started.
+        if (android.os.Process.isIsolated()) return
         // Before anything opens a settings file: the stores this app reads used
         // to be called bitchord_*, and a renamed app that read the new names
         // first would find them empty and start over. See [LegacyPrefs].
@@ -83,6 +88,9 @@ class PlayaApplication : Application(), SingletonImageLoader.Factory, Configurat
                     else -> android.util.Log.e(tag, message, error)
                 }
             }
+        } else if (BuildConfig.DIAG_LOG) {
+            // Diagnostic release: keep JUL alive for the TrackLog echo in
+            // AndroidStreamHooks; R8 still strips android.util.Log calls.
         } else {
             // R8 strips android.util.Log from a release build (proguard-rules.pro);
             // this stops Media3 composing the lines it would have handed it.

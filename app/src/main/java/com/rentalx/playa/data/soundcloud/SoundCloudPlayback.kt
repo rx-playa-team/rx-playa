@@ -344,7 +344,7 @@ internal object SoundCloudManifestStore {
     }
 
     internal const val SCHEME = "rx-sc-manifest"
-    private const val MANIFEST_PREFIX_TIMEOUT_SECONDS = 6L
+    private const val MANIFEST_PREFIX_TIMEOUT_SECONDS = 4L
     private const val MAX_PREFIX_LINES = 24
     private const val MAX_MANIFESTS = 96
     private const val MANIFEST_TTL_MS = 10 * 60_000L

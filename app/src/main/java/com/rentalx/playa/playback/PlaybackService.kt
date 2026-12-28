@@ -1436,47 +1436,46 @@ class PlaybackService : MediaLibraryService() {
                 val sourceUrl = dataSpec.uri.getQueryParameter("url")
                     ?: throw java.io.IOException("SoundCloud track URL is missing")
                 val mediaId = dataSpec.uri.getQueryParameter("id")
-                val stream = try {
-                    runBlocking(about) {
-                        withTimeout(SOUNDCLOUD_RESOLVE_TIMEOUT_MS) {
-                            SoundCloudPlayback.resolve(sourceUrl)
-                        }
+                TrackLog.d("SoundCloud", "resolving $mediaId", about = mediaId)
+                // Resolution uses blocking HTTP inside SoundCloudPlayback; a
+                // plain withTimeout cannot interrupt a stuck socket until the
+                // read timeout expires (observed as a permanent 0:00 spinner).
+                // Race it in the service scope so a failure surfaces on time
+                // even if the native call lingers in the background.
+                //
+                // A non-HLS stream must NOT be returned from this branch: the
+                // MediaItem was built with APPLICATION_M3U8 (native SoundCloud
+                // is AAC-HLS), so ExoPlayer parses whatever URL comes back as a
+                // playlist. Substituting a FLAC/Opus URL here failed every
+                // SoundCloud track with PARSING_MANIFEST_MALFORMED and skipped
+                // it after three attempts.
+                val nativeJob = scope.async(Dispatchers.IO + about) {
+                    runCatching { SoundCloudPlayback.resolve(sourceUrl) }
+                }
+                val nativeResult = runBlocking(about) {
+                    withTimeoutOrNull(SOUNDCLOUD_RESOLVE_TIMEOUT_MS) {
+                        nativeJob.await()
                     }
-                } catch (nativeFailure: Exception) {
-                    // On affected routes the official CloudFront playlist can
-                    // still fail before its first complete segment line. Do not
-                    // leave an imported/search row permanently dead: resolve a
-                    // strict title/artist/duration YouTube copy as the last rung,
-                    // and fall back to the top search hit when even that refuses
-                    // the recording — an extended mix of an upload is a match no
-                    // duration check will ever accept.
-                    val target = SourceResolver.targetIn(dataSpec.uri)
-                    val fallback = try {
-                        runBlocking(about) {
-                            withTimeout(RESOLVE_TIMEOUT_MS) {
-                                SourceResolver.youtubeFallback(target)
-                                    ?: SourceResolver.youtubeTopHit(target)
-                            }
-                        }
-                    } catch (e: TimeoutCancellationException) {
-                        throw java.io.IOException("Timed out resolving SoundCloud fallback", e)
-                    } ?: throw if (nativeFailure is TimeoutCancellationException) {
-                        java.io.IOException("Timed out resolving SoundCloud stream", nativeFailure)
-                    } else {
-                        nativeFailure
-                    }
+                }
+                if (nativeResult == null) nativeJob.cancel()
+                val stream = nativeResult?.getOrNull()
+                if (stream == null) {
+                    val nativeFailure = nativeResult?.exceptionOrNull()
+                        ?: java.io.IOException("Timed out resolving SoundCloud stream")
                     TrackLog.w(
                         "SoundCloud",
-                        "native transport failed for $sourceUrl; using YouTube fallback: " +
-                            nativeFailure.message,
+                        "native transport failed for $mediaId: ${nativeFailure.message}",
                     )
-                    NerdStats.onSourceStream(mediaId, fallback.format, "YouTube (SoundCloud fallback)")
-                    NerdStats.recordSource(mediaId, "YouTube (SoundCloud fallback)")
-                    return@Resolver dataSpec.buildUpon()
-                        .setUri(Uri.parse(fallback.url))
-                        .setHttpRequestHeaders(fallback.headers)
-                        .build()
+                    throw java.io.IOException(
+                        "SoundCloud resolution failed for $mediaId: ${nativeFailure.message}",
+                        nativeFailure,
+                    )
                 }
+                TrackLog.d(
+                    "SoundCloud",
+                    "resolved $mediaId @ ${stream.bitrateKbps}kbps",
+                    about = mediaId,
+                )
                 NerdStats.onStreamPicked(mediaId.orEmpty(), stream.bitrateKbps, "SoundCloud")
                 NerdStats.recordSource(mediaId, "SoundCloud")
                 return@Resolver dataSpec.buildUpon()
@@ -2250,11 +2249,13 @@ class PlaybackService : MediaLibraryService() {
         stationActionJob?.cancel()
         stationActionJob = scope.launch {
             val radioSeed = seed.copy(radioName = seed.title)
-            val related = loadAutoplayTracks(
-                existing = listOf(radioSeed),
-                seedSong = radioSeed,
-                limit = INITIAL_STATION_TRACKS,
-            ).getOrElse {
+            val related = withContext(Dispatchers.Default) {
+                loadAutoplayTracks(
+                    existing = listOf(radioSeed),
+                    seedSong = radioSeed,
+                    limit = INITIAL_STATION_TRACKS,
+                )
+            }.getOrElse {
                 TrackLog.w(
                     "Playa",
                     "Android Auto station failed: ${it.message}",
@@ -3323,7 +3324,9 @@ class PlaybackService : MediaLibraryService() {
                     val at = activePlayer.currentMediaItemIndex - seedBack
                     if (at >= 0) activePlayer.getMediaItemAt(at).toSong() else current
                 }
-                val result = loadAutoplayTracks(existing, seedSong, remaining)
+                val result = withContext(Dispatchers.Default) {
+                    loadAutoplayTracks(existing, seedSong, remaining)
+                }
                 val resolved = result.getOrElse {
                     TrackLog.w(
                         "Playa",
@@ -5818,6 +5821,13 @@ class PlaybackService : MediaLibraryService() {
             return Resolved.YouTube(youtube.getOrThrow())
         }
         if (DirectSourceGate.isActive()) return resolveDirect(videoId, target)
+        TrackLog.d(
+            "Playa",
+            "resolve $videoId: ceiling=${AppSettings.effectiveAudioQuality} " +
+                "active=${SourceRegistry.activeForPlayback().joinToString { it.kind.name }} " +
+                "substitute=${SourceResolver.canSubstituteForYouTube()}",
+            about = videoId,
+        )
         NerdStats.onLosslessRaceStart(videoId)
         // Both legs are parented to the service's scope rather than to the
         // caller, so neither inherits whose track this is — see
@@ -9732,8 +9742,13 @@ class PlaybackService : MediaLibraryService() {
         /** Enough to cover the decoder's own latency, not seconds of dead air. */
         const val START_PLAYBACK_MS = 500
 
-        /** More room after a stall than at the start — see the load control. */
-        const val RESUME_PLAYBACK_MS = 2_000
+        /**
+         * Room after a stall. Two seconds turned a brief network hiccup into a
+         * multi-second freeze with the last AudioTrack buffer repeating (#103);
+         * three quarters of a second still keeps a cushion without stretching
+         * every dip into a long silence.
+         */
+        const val RESUME_PLAYBACK_MS = 750
 
         /**
          * Outer cap on stream resolution. Individual client calls and probes
@@ -9752,7 +9767,7 @@ class PlaybackService : MediaLibraryService() {
         const val RESOLVE_TIMEOUT_MS = 120_000L
 
         /** Public SoundCloud extraction is one API walk, not a YouTube client ladder. */
-        const val SOUNDCLOUD_RESOLVE_TIMEOUT_MS = 20_000L
+        const val SOUNDCLOUD_RESOLVE_TIMEOUT_MS = 6_000L
 
         /**
          * Cap on offering a YouTube track to a higher-ranked source.

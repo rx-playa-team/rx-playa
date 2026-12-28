@@ -32,7 +32,7 @@ internal data class SoundCloudOfficialStream(
 /** User-scoped official API. Public mode remains in [SoundCloudApi]. */
 object SoundCloudAccountApi {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val client = Http.client.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
+    private val client = Http.client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
 
     suspend fun me(): SoundCloudAccount {
         val root = get(api("me")).jsonObject

@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -254,6 +255,20 @@ object SoundCloudPlaylistImporter {
             tracks.values.take(wanted)
         }
 
+    /** Tracks SoundCloud recommends next to a SoundCloud track id. */
+    suspend fun related(trackId: String, limit: Int = 25): List<SoundCloudImportTrack> =
+        withContext(Dispatchers.IO) {
+            val root = SoundCloudApi.relatedTracks(trackId, limit)
+            root["collection"]?.jsonArray.orEmpty()
+                .mapNotNull { element ->
+                    val row = (element as? JsonObject)?.let { it["track"] as? JsonObject ?: it }
+                    row?.toTrack()
+                }
+                .filterNot { it.aiTagged }
+                .distinctBy { it.sourceUrl }
+                .take(limit.coerceAtLeast(1))
+        }
+
     internal suspend fun searchPage(
         query: String,
         offset: Int = 0,
@@ -288,6 +303,11 @@ object SoundCloudPlaylistImporter {
         }
 
     private fun JsonObject.toTrack(): SoundCloudImportTrack? {
+        if (this["streamable"]?.jsonPrimitive?.booleanOrNull == false) return null
+        val access = string("access")?.lowercase()
+        if (access != null && access !in setOf("playable", "preview")) return null
+        val policy = string("policy")?.uppercase()
+        if (policy == "BLOCK" || policy == "SNIP") return null
         val title = string("title")?.trim()?.takeIf(String::isNotEmpty) ?: return null
         val user = this["user"] as? JsonObject
         val sourceUrl = string("permalink_url")?.takeIf(String::isNotBlank) ?: return null

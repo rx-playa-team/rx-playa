@@ -95,6 +95,7 @@ val betaSuffix = rootProject.extra["playaBetaSuffix"] as String
  * settings on the beta channel instead of waiting for the switch to be flipped.
  */
 val defaultChannel = providers.gradleProperty("playaChannel").orNull ?: "stable"
+val diagLog = providers.gradleProperty("playaDiagLog").orNull?.toBoolean() == true
 val supportedAbis = listOf("armeabi-v7a", "arm64-v8a", "x86_64")
 val requestedAbi = providers.gradleProperty("playaAbi").orNull
 require(requestedAbi == null || requestedAbi in supportedAbis) {
@@ -116,6 +117,7 @@ android {
         versionCode = rootProject.extra["playaVersionCode"] as Int
         versionName = rootProject.extra["playaVersionName"] as String
         buildConfigField("String", "DEFAULT_UPDATE_CHANNEL", "\"$defaultChannel\"")
+        buildConfigField("boolean", "DIAG_LOG", diagLog.toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
