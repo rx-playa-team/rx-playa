@@ -442,6 +442,7 @@
     <string name="downloads_progress">Загрузки · %1$d%%</string>
     <string name="downloads_finished">Загрузки · завершено</string>
     <string name="downloading_progress">Загрузка · %1$d%%</string>
+    <string name="download_finalizing" translatable="false">Сохранение…</string>
     <string name="starting">Начало</string>
     <string name="saved_to_playa_folder">Сохранено в Музыка/RX Playa</string>
     <string name="nothing_downloading">Ничего не загружается</string>

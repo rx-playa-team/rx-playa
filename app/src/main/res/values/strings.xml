@@ -645,6 +645,7 @@
     <string name="downloads_progress">Downloads · %1$d%%</string>
     <string name="downloads_finished">Downloads · finished</string>
     <string name="downloading_progress">Downloading · %1$d%%</string>
+    <string name="download_finalizing" translatable="false">Saving…</string>
     <string name="starting">Starting</string>
     <string name="start_radio">Start radio</string>
     <string name="start_track_wave">Start RX Wave from track</string>

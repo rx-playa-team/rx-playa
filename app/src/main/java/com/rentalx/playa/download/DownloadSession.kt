@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
 
+/** Fraction at which bytes are done and tagging/commit is underway. */
+const val DOWNLOAD_FINALIZING_FRACTION = 0.99f
+
 /** Where one track in the manager's list has got to. */
 sealed interface DownloadProgress {
 

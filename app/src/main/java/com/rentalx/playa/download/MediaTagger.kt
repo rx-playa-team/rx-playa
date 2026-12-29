@@ -221,6 +221,15 @@ object MediaTagger {
             return
         }
 
+        // Non-FLAC taggers hold the whole file in memory (twice over). A large
+        // lossless track there is hundreds of MB of byte arrays, enough to get
+        // the whole process killed mid-queue; save it untagged instead.
+        val bytesOnDisk = sizeOf(context, uri)
+        if (bytesOnDisk > MAX_IN_MEMORY_TAG_BYTES) {
+            Log.w(TAG, "skipping in-memory tags for ${track.videoId}: ${bytesOnDisk}B $extension")
+            return
+        }
+
         val original = readAll(context, uri) ?: return
         val tagged = runCatching {
             when (extension) {
@@ -456,6 +465,17 @@ object MediaTagger {
             true,
         )
     }
+
+    private fun sizeOf(context: Context, uri: Uri): Long = runCatching {
+        if (uri.scheme == "file") {
+            File(requireNotNull(uri.path)).length()
+        } else {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        }
+    }.getOrDefault(-1L)
+
+    /** Ceiling for the whole-file taggers; above this the OOM risk outweighs tags. */
+    private const val MAX_IN_MEMORY_TAG_BYTES = 128L * 1024 * 1024
 
     private fun readAll(context: Context, uri: Uri): ByteArray? = runCatching {
         if (uri.scheme == "file") {

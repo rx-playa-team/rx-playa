@@ -1229,8 +1229,7 @@ object Downloads {
                         _active.update { it + (id to DownloadState.Running(fraction)) }
                         DownloadSession.running(id, fraction)
                     }
-                    val words = awaitMetadata(lyrics)
-                    val cover = awaitMetadata(artwork)
+                    val (words, cover) = awaitMetadata(lyrics, artwork)
                     val savedUri = if (manifest.dash) {
                         OfflineDash.save(
                             context = context,
@@ -1268,8 +1267,7 @@ object Downloads {
                         DownloadSession.running(id, fraction)
                     }
                 }
-                val words = awaitMetadata(lyrics)
-                val cover = awaitMetadata(artwork)
+                val (words, cover) = awaitMetadata(lyrics, artwork)
                 // Publish only after metadata is part of the file. This keeps
                 // concurrent album workers from exposing untagged tracks.
                 MediaTagger.embed(context, destination.tagUri, track, route.extension, words, cover)
@@ -1891,17 +1889,21 @@ object Downloads {
         }
     }
 
-    /** Waits for a best-effort metadata lookup, never longer than [METADATA_WAIT_MS]. */
-    private suspend fun <T> awaitMetadata(work: Deferred<T>?): T? = try {
-        withTimeoutOrNull(METADATA_WAIT_MS) { work?.await() }
+    /** Waits for best-effort metadata lookups under one shared deadline. */
+    private suspend fun <A, B> awaitMetadata(
+        first: Deferred<A?>?,
+        second: Deferred<B?>?,
+    ): Pair<A?, B?> = try {
+        withTimeoutOrNull(METADATA_WAIT_MS) { first?.await() to second?.await() }
+            ?: (null to null)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        null
+        null to null
     }
 
     /** Upper bound shown while bytes are still being finalised/tagged. */
-    private const val MAX_TRANSFER_FRACTION = 0.99f
+    private const val MAX_TRANSFER_FRACTION = DOWNLOAD_FINALIZING_FRACTION
 
     /** Hard cap on how long a finished transfer waits for lyrics/cover tags. */
     private const val METADATA_WAIT_MS = 2_500L

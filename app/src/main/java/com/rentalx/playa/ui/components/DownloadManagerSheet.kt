@@ -59,6 +59,7 @@ import coil3.compose.AsyncImage
 import com.rentalx.playa.R
 import com.rentalx.playa.data.model.ROW_ART_PX
 import com.rentalx.playa.data.model.artworkAt
+import com.rentalx.playa.download.DOWNLOAD_FINALIZING_FRACTION
 import com.rentalx.playa.download.DownloadProgress
 import com.rentalx.playa.download.DownloadSession
 import com.rentalx.playa.download.Downloads
@@ -374,7 +375,8 @@ private fun DownloadManagerRow(
                     val progressModifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
-                    if (progress.fraction > 0f) {
+                    val finalizing = progress.fraction >= DOWNLOAD_FINALIZING_FRACTION
+                    if (progress.fraction > 0f && !finalizing) {
                         LinearProgressIndicator(
                             progress = { progress.fraction },
                             modifier = progressModifier,
@@ -385,8 +387,9 @@ private fun DownloadManagerRow(
                             drawStopIndicator = {},
                         )
                     } else {
-                        // Indeterminate until the first response names a
-                        // length — a bar frozen at nothing reads as broken.
+                        // Indeterminate until the length is known and again
+                        // while the finished bytes are tagged and committed;
+                        // a bar parked at 99% reads as hung.
                         LinearProgressIndicator(
                             modifier = progressModifier,
                             color = MaterialTheme.colorScheme.primary,
@@ -397,10 +400,13 @@ private fun DownloadManagerRow(
                     }
                     Spacer(Modifier.height(3.dp))
                     RowStatus(
-                        if (progress.fraction > 0f) {
-                            stringResource(R.string.downloading_progress, (progress.fraction * 100).toInt())
-                        } else {
-                            stringResource(R.string.starting)
+                        when {
+                            finalizing -> stringResource(R.string.download_finalizing)
+                            progress.fraction > 0f -> stringResource(
+                                R.string.downloading_progress,
+                                ((progress.fraction * 100).toInt()).coerceIn(0, 100),
+                            )
+                            else -> stringResource(R.string.starting)
                         },
                     )
                 }
