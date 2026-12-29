@@ -70,14 +70,21 @@ internal fun MediaItem.toYouTubeFallbackMediaItem(): MediaItem? {
     if (song.hasYouTubeOriginal()) return song.toDirectYouTubeMediaItem()
 
     val currentUri = localConfiguration?.uri ?: return null
-    if (currentUri.authority != "source") return null
+    val sourceUri = when (currentUri.authority) {
+        "source" -> currentUri
+        // Native SoundCloud items carry an HLS MIME type that a progressive
+        // YouTube fallback cannot use. Rebuild them as a source-direct request
+        // so the player swaps the whole MediaItem and sniffs the new stream.
+        "soundcloud" -> currentUri.buildUpon().authority("source").build()
+        else -> return null
+    }
     val cleanMetadata = mediaMetadata.buildUpon()
         .setExtras(Bundle(mediaMetadata.extras ?: Bundle()).apply {
             remove(EXTRA_QUALITY_UPGRADED)
         })
         .build()
     return buildUpon()
-        .setUri(PlaybackFallback.directYouTubeSourceUri(currentUri.toString()))
+        .setUri(PlaybackFallback.directYouTubeSourceUri(sourceUri.toString()))
         // The failed source may have been DASH/HLS. YouTube audio is a
         // progressive WebM/MP4 and must be sniffed again from a clean item.
         .setMimeType(null)

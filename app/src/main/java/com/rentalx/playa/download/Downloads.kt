@@ -13,6 +13,7 @@ import com.rentalx.playa.data.model.durationMillis
 import com.rentalx.playa.R
 import com.rentalx.playa.data.settings.AppSettings
 import com.rentalx.playa.data.settings.DownloadQuality
+import com.rentalx.playa.data.sources.SourceKind
 import com.rentalx.playa.data.sources.SourceRegistry
 import com.rentalx.playa.data.sources.SourceResolver
 import com.rentalx.playa.data.importing.BasicExternalPlaylistTrack
@@ -25,10 +26,13 @@ import com.rentalx.playa.data.sources.StreamFormat
 import com.rentalx.playa.data.sources.TrackMatcher
 import com.rentalx.playa.playback.AudioCache
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1177,6 +1181,11 @@ object Downloads {
         var pending: DownloadStore.Pending? = null
         var lyrics: Deferred<LyricsTag.Embeddable?>? = null
         var artwork: Deferred<MediaTagger.Artwork?>? = null
+        // Metadata lookups run in their own scope, never as children of the
+        // transfer's coroutineScope: a slow lyric/cover server must not be able
+        // to hold a finished download at 100% (issue #114). They still overlap
+        // the transfer and are cancelled once the file is committed.
+        val metadataScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         try {
             coroutineScope {
                 // Started before the transfer rather than after it, so four lyric
@@ -1189,14 +1198,12 @@ object Downloads {
                 // there is still a pending destination to abort.
                 //
                 // [LyricsTag.forTrack] is contracted not to throw for anything but
-                // cancellation, and that contract is load-bearing here: this is a
-                // plain child of the scope, so a failure inside it would cancel the
-                // download it was only meant to decorate.
+                // cancellation, and that contract is load-bearing here.
                 // HLS has no tag container, but its private offline package has
                 // sidecars for exactly the same lyrics and full-resolution cover.
                 if (route.taggable && (route.offlineHls != null || MediaTagger.carriesTags(route.extension))) {
-                    lyrics = async { LyricsTag.forTrack(track) }
-                    artwork = async { MediaTagger.artworkFor(context, track) }
+                    lyrics = launchMetadata(metadataScope) { LyricsTag.forTrack(track) }
+                    artwork = launchMetadata(metadataScope) { MediaTagger.artworkFor(context, track) }
                 }
 
                 val name = DownloadStore.fileNameFor(track, route.extension)
@@ -1218,10 +1225,12 @@ object Downloads {
                     // through — a copy there would be a download that no longer
                     // plays. Only single-file downloads follow the picked folder.
                     val onSegment: (Long, Long) -> Unit = { written, total ->
-                        val fraction = written.toFloat() / total
+                        val fraction = (written.toFloat() / total).coerceIn(0f, MAX_TRANSFER_FRACTION)
                         _active.update { it + (id to DownloadState.Running(fraction)) }
                         DownloadSession.running(id, fraction)
                     }
+                    val words = awaitMetadata(lyrics)
+                    val cover = awaitMetadata(artwork)
                     val savedUri = if (manifest.dash) {
                         OfflineDash.save(
                             context = context,
@@ -1229,8 +1238,8 @@ object Downloads {
                             url = manifest.url,
                             headers = manifest.headers,
                             onProgress = onSegment,
-                            lyrics = lyrics?.await(),
-                            artwork = artwork?.await(),
+                            lyrics = words,
+                            artwork = cover,
                         )
                     } else {
                         OfflineHls.save(
@@ -1239,8 +1248,8 @@ object Downloads {
                             url = manifest.url,
                             headers = manifest.headers,
                             onProgress = onSegment,
-                            lyrics = lyrics?.await(),
-                            artwork = artwork?.await(),
+                            lyrics = words,
+                            artwork = cover,
                         )
                     }
                     remember(song, track, savedUri, route.downloadFormat)
@@ -1254,13 +1263,13 @@ object Downloads {
                 pending = destination
                 destination.openStream().use { sink ->
                     route.write(sink) { written, total ->
-                        val fraction = written.toFloat() / total
+                        val fraction = (written.toFloat() / total).coerceIn(0f, MAX_TRANSFER_FRACTION)
                         _active.update { it + (id to DownloadState.Running(fraction)) }
                         DownloadSession.running(id, fraction)
                     }
                 }
-                val words = lyrics?.await()
-                val cover = artwork?.await()
+                val words = awaitMetadata(lyrics)
+                val cover = awaitMetadata(artwork)
                 // Publish only after metadata is part of the file. This keeps
                 // concurrent album workers from exposing untagged tracks.
                 MediaTagger.embed(context, destination.tagUri, track, route.extension, words, cover)
@@ -1292,6 +1301,7 @@ object Downloads {
             // [coroutineScope] does not return while a child of it is running —
             // so an unwaited job would hold the whole queue up for the length of
             // a lyrics search per already-downloaded track.
+            metadataScope.cancel()
             lyrics?.cancel()
             artwork?.cancel()
         }
@@ -1402,7 +1412,14 @@ object Downloads {
         val sourceUrl = track.playbackSourceId.orEmpty()
         if (!SoundCloudPlayback.isTrustedSoundCloudUrl(sourceUrl)) return null
         return try {
-            val stream = SoundCloudPlayback.resolve(sourceUrl)
+            // A blocked SoundCloud CDN must not leave a download stuck before
+            // its first byte; the transfer falls back to a catalogue match.
+            val stream = withTimeoutOrNull(SOUNDCLOUD_DOWNLOAD_RESOLVE_MS) {
+                SoundCloudPlayback.resolve(sourceUrl)
+            } ?: run {
+                Log.w(TAG, "SoundCloud download resolve timed out for ${track.videoId}; matching instead")
+                return null
+            }
             val mime = stream.mimeType.orEmpty().lowercase()
             if ("mpegurl" in mime || "m3u8" in mime) {
                 Route(
@@ -1584,12 +1601,21 @@ object Downloads {
     private suspend fun fromSources(track: Song, quality: DownloadQuality): Kept? {
         val target = TrackMatcher.targetOf(track)
         val probes = java.util.concurrent.ConcurrentHashMap<String, Downloader.Probe>()
-        // The resolver keeps to [SOURCE_LOOKUP_MS] on its own. This outer bound
+        // Patient windows exist for plugin/module catalogues, which can take
+        // 25 s per query. With only built-in sources (Yandex/YouTube/…) an
+        // 85 s wait is just a download that looks like it never started when
+        // that source is unreachable (issue #113).
+        val hasSlowSources = SourceRegistry.activeForDownload().any {
+            it.kind == SourceKind.ADDON || it.kind == SourceKind.MODULE ||
+                it.kind == SourceKind.CUSTOM_MODULE
+        }
+        val lookupBudget = if (hasSlowSources) SOURCE_LOOKUP_MS else FAST_SOURCE_LOOKUP_MS
+        // The resolver keeps to [lookupBudget] on its own. This outer bound
         // is only the backstop for a request that ignores cancellation, and
         // landing on it is worth a line in the log, because it means the
         // inner one didn't hold.
         var timedOut = true
-        val stream = withTimeoutOrNull(SOURCE_LOOKUP_MS + LOOKUP_BACKSTOP_MS) {
+        val stream = withTimeoutOrNull(lookupBudget + LOOKUP_BACKSTOP_MS) {
             try {
                 SourceResolver.forDownload(
                     target,
@@ -1599,7 +1625,7 @@ object Downloads {
                             ?.also { probes[it.stream.url] = it.probe }
                             ?.stream
                     },
-                    budgetMs = SOURCE_LOOKUP_MS,
+                    budgetMs = lookupBudget,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -1823,6 +1849,9 @@ object Downloads {
      */
     private const val SOURCE_LOOKUP_MS = 85_000L
 
+    /** Budget when only the built-in catalogues are active (no plugin/module). */
+    private const val FAST_SOURCE_LOOKUP_MS = 15_000L
+
     /** How far past [SOURCE_LOOKUP_MS] the outer backstop in [fromSources] waits. */
     private const val LOOKUP_BACKSTOP_MS = 15_000L
 
@@ -1847,6 +1876,38 @@ object Downloads {
      * that show it as a toast so the two cannot drift apart.
      */
     internal const val WIFI_ONLY_REFUSAL = "Downloads are set to Wi-Fi only"
+
+    /** Limits blocking lyric/cover lookups during bulk downloads so they cannot exhaust Dispatchers.IO. */
+    private val metadataPermits = Semaphore(2)
+
+    private fun <T> launchMetadata(scope: CoroutineScope, block: suspend () -> T): Deferred<T>? {
+        if (!metadataPermits.tryAcquire()) return null
+        return scope.async {
+            try {
+                block()
+            } finally {
+                metadataPermits.release()
+            }
+        }
+    }
+
+    /** Waits for a best-effort metadata lookup, never longer than [METADATA_WAIT_MS]. */
+    private suspend fun <T> awaitMetadata(work: Deferred<T>?): T? = try {
+        withTimeoutOrNull(METADATA_WAIT_MS) { work?.await() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Upper bound shown while bytes are still being finalised/tagged. */
+    private const val MAX_TRANSFER_FRACTION = 0.99f
+
+    /** Hard cap on how long a finished transfer waits for lyrics/cover tags. */
+    private const val METADATA_WAIT_MS = 2_500L
+
+    /** Hard cap on SoundCloud stream resolution before falling back to matching. */
+    private const val SOUNDCLOUD_DOWNLOAD_RESOLVE_MS = 8_000L
 
     /** As `DownloadService.WORKERS`, whose reasoning is the same here. */
     private const val BATCH_WORKERS = 2

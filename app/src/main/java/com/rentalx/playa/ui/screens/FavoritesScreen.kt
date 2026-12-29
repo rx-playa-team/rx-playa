@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -131,6 +132,7 @@ fun FavoritesScreen(
 ) {
     val nothing = LocalNothingStyleEnabled.current
     var query by rememberSaveable { mutableStateOf("") }
+    var pendingUnlike by remember { mutableStateOf<Song?>(null) }
     val shownSongs = remember(songs, query) {
         val needle = query.trim()
         if (needle.isEmpty()) {
@@ -170,9 +172,10 @@ fun FavoritesScreen(
         inFlight = inFlight,
         failed = failedSongs.size,
     )
+    Box(modifier = modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
         item(key = "favorites-header") {
@@ -264,7 +267,16 @@ fun FavoritesScreen(
                     // brought back with the download button above.
                     modifier = Modifier.alpha(if (offline && song.videoId !in saved) 0.45f else 1f),
                     trailing = {
-                        IconButton(onClick = { onToggleLike(song) }, modifier = Modifier.size(44.dp)) {
+                        IconButton(
+                            onClick = {
+                                if (likeStatusOf(song) == LikeStatus.LIKE) {
+                                    pendingUnlike = song
+                                } else {
+                                    onToggleLike(song)
+                                }
+                            },
+                            modifier = Modifier.size(44.dp),
+                        ) {
                             Icon(
                                 PlayaIcons.StarFilled,
                                 contentDescription = stringResource(R.string.remove_from_liked),
@@ -280,6 +292,29 @@ fun FavoritesScreen(
                 )
             }
         }
+    }
+    pendingUnlike?.let { song ->
+        AlertDialog(
+            onDismissRequest = { pendingUnlike = null },
+            title = { Text(stringResource(R.string.unlike_confirm_title)) },
+            text = {
+                Text(stringResource(R.string.unlike_confirm_message, song.title))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingUnlike = null
+                    onToggleLike(song)
+                }) {
+                    Text(stringResource(R.string.unlike_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnlike = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
     }
 }
 

@@ -91,6 +91,15 @@ class PlayaApplication : Application(), SingletonImageLoader.Factory, Configurat
         } else if (BuildConfig.DIAG_LOG) {
             // Diagnostic release: keep JUL alive for the TrackLog echo in
             // AndroidStreamHooks; R8 still strips android.util.Log calls.
+            val logger = java.util.logging.Logger.getLogger("Playa")
+            DebugLog.sink = DebugLog.Sink { level, tag, message, error ->
+                val text = if (error != null) {
+                    "$level $tag: $message\n${error.stackTraceToString()}"
+                } else {
+                    "$level $tag: $message"
+                }
+                logger.info(text)
+            }
         } else {
             // R8 strips android.util.Log from a release build (proguard-rules.pro);
             // this stops Media3 composing the lines it would have handed it.

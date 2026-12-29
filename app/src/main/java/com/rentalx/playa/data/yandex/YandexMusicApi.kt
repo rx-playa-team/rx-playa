@@ -27,6 +27,7 @@ import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.time.Instant
@@ -198,7 +199,9 @@ sealed class YandexMusicApiException(message: String, cause: Throwable? = null) 
  * catalogue metadata and validates the OAuth token through `/account/status`.
  */
 class YandexMusicApi internal constructor(
-    private val client: OkHttpClient = Http.client,
+    private val client: OkHttpClient = Http.client.newBuilder()
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build(),
     private val baseUrl: HttpUrl = BASE_URL.toHttpUrl(),
 ) {
     suspend fun account(token: String): YandexMusicAccount {

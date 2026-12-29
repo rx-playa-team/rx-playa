@@ -693,8 +693,6 @@ private fun Song.pickedMixQuery(configId: String): String {
 
 fun Song.toMediaItem(): MediaItem {
     val sourceTrack = SourceRegistry.parseTrackKey(videoId)
-    val nativeSoundCloud = videoId.startsWith(SOUNDCLOUD_TRACK_PREFIX) &&
-        SoundCloudPlayback.isTrustedSoundCloudUrl(playbackSourceId.orEmpty())
     // A row from search or a playlist carries no file of its own, but the track
     // may still be on disk from a download — see [Downloads.saved].
     //
@@ -721,6 +719,13 @@ fun Song.toMediaItem(): MediaItem {
     // leaves that path unguarded.
     val offlineUri = localUri?.takeUnless(Downloads::isMissingLocalFile)
         ?: Downloads.verifiedSavedUri(videoId)
+    // Only an online native SoundCloud item is HLS. A downloaded SoundCloud
+    // row plays from a local m4a/flac/mp3 file and must be sniffed by its
+    // extension; keeping APPLICATION_M3U8 here made ExoPlayer parse the file
+    // as a playlist and skip it with PARSING_MANIFEST_MALFORMED.
+    val nativeSoundCloud = offlineUri == null &&
+        videoId.startsWith(SOUNDCLOUD_TRACK_PREFIX) &&
+        SoundCloudPlayback.isTrustedSoundCloudUrl(playbackSourceId.orEmpty())
     val uriString = offlineUri ?: when {
         videoId.startsWith("content://") || videoId.startsWith("file://") -> videoId
         nativeSoundCloud ->

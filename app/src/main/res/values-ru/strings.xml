@@ -555,6 +555,9 @@
     <string name="queued">В очереди</string>
     <string name="remove">Удалить</string>
     <string name="remove_from_liked">Удалить из понравившейся музыки</string>
+    <string name="unlike_confirm_title" translatable="false">Убрать из «Любимого»?</string>
+    <string name="unlike_confirm_message" translatable="false">Убрать трек «%1$s» из любимого?</string>
+    <string name="unlike_confirm_action" translatable="false">Убрать</string>
     <string name="remove_from_playlist">Удалить из этого плейлиста</string>
     <string name="rename_playlist">Переименовать плейлист</string>
     <string name="reorder_songs">Изменить порядок треков</string>

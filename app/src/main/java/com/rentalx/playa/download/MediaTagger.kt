@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
 /**
@@ -421,10 +422,18 @@ object MediaTagger {
         return fetchCover(url, track.videoId)
     }
 
+    private val coverClient by lazy {
+        Http.client.newBuilder()
+            .callTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
     private fun fetchCover(url: String, logId: String): Artwork? {
         return runCatching {
             val request = okhttp3.Request.Builder().url(url).build()
-            Http.client.newCall(request).execute().use { response ->
+            coverClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
                 val raw = response.body?.bytes() ?: return@runCatching null
                 val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null

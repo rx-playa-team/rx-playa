@@ -4489,13 +4489,17 @@ class PlaybackService : MediaLibraryService() {
         error: PlaybackException,
     ): Boolean {
         val playbackUri = uri ?: return false
+        val soundCloud = playbackUri.authority == "soundcloud"
         // A track the listener picked from an addon is that addon's or nothing:
         // a YouTube Opus copy under it is a different, lesser recording they
         // did not ask for. Let the ordinary retry/skip path deal with it.
-        if (playbackUri.authority == "source") return false
+        // SoundCloud is different: its native HLS CDN is often blocked by the
+        // same VPN/firewall that lets YouTube through, so a failed native
+        // resolve should retry as a proper progressive YouTube item.
+        if (!soundCloud && playbackUri.authority == "source") return false
         val videoId = playbackUri.getQueryParameter("v")
         val substituted = videoId?.let(StreamChoice::isSubstitute) == true
-        if (!PlaybackFallback.isAlternative(playbackUri.toString(), substituted)) return false
+        if (!soundCloud && !PlaybackFallback.isAlternative(playbackUri.toString(), substituted)) return false
         val fallback = item.toYouTubeFallbackMediaItem() ?: return false
         val mediaId = item.mediaId
 
