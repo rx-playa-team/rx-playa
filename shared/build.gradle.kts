@@ -65,5 +65,5 @@ kotlin {
 
 android {
     namespace = "com.rentalx.playa.shared"
-    compileSdk = 36
+    compileSdk = 37
 }
