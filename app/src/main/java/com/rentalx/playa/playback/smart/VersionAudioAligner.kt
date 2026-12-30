@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import com.rentalx.playa.data.TrackLog
 import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.playback.AudioCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -82,11 +83,13 @@ object VersionAudioAligner {
      */
     private val attempt = AtomicLong()
 
+    private val statusLock = Any()
+
     /** Opens a switch's status and reports where it starts: fetching. */
-    fun beginAttempt(sourceId: String, targetId: String): Long {
+    fun beginAttempt(sourceId: String, targetId: String): Long = synchronized(statusLock) {
         val token = attempt.incrementAndGet()
         status.value = AlignmentStatus(sourceId, targetId, CutPhase.FETCHING)
-        return token
+        token
     }
 
     /**
@@ -103,9 +106,11 @@ object VersionAudioAligner {
         offsetMs: Long? = null,
         fromCache: Boolean = false,
     ) {
-        if (attempt.get() != token) return
-        val current = status.value ?: return
-        status.value = current.copy(phase = phase, offsetMs = offsetMs, fromCache = fromCache)
+        synchronized(statusLock) {
+            if (attempt.get() != token) return
+            val current = status.value ?: return
+            status.value = current.copy(phase = phase, offsetMs = offsetMs, fromCache = fromCache)
+        }
     }
 
     /**
@@ -242,6 +247,8 @@ object VersionAudioAligner {
                 "Alignment for '${sourceSong.title}' -> '${targetSong.title}': confidence $confidence below $MIN_CONFIDENCE — no shift measured",
                 sourceSong.videoId,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to compute audio alignment for ${sourceSong.videoId} -> ${targetSong.videoId}", e)
         } finally {

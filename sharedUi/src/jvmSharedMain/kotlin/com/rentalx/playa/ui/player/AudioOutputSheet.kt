@@ -367,7 +367,7 @@ private fun VolumeRow(routeKey: Any) {
     // The hardware keys move the system level; follow it, but never over a
     // finger: the listener's own drag is the one source of truth this must
     // not fight.
-    LaunchedEffect(systemLevel) {
+    LaunchedEffect(systemLevel, dragging) {
         if (!dragging) level = systemLevel
     }
 

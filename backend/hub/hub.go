@@ -136,9 +136,13 @@ func (h *Hub) CloseMember(code, memberId string) {
 	h.mu.RLock()
 	room := h.sockets[code]
 	var target *SafeConn
-	if room != nil { target = room[memberId] }
+	if room != nil {
+		target = room[memberId]
+	}
 	h.mu.RUnlock()
-	if target != nil { _ = target.Close() }
+	if target != nil {
+		_ = target.Close()
+	}
 }
 
 func (h *Hub) Broadcast(code string, payload interface{}, skipMemberId string) {
@@ -156,14 +160,12 @@ func (h *Hub) Broadcast(code string, payload interface{}, skipMemberId string) {
 	}
 	h.mu.RUnlock()
 
-	// Concurrently write to all targets so one slow mobile network does not delay others
-	var wg sync.WaitGroup
+	// Concurrently write to all targets so one slow mobile network does not delay
+	// others. Do not wait: a socket stuck until the 5 s write deadline must not
+	// stall the heartbeat tick, Sweep, or every other party's frame.
 	for _, sc := range targets {
-		wg.Add(1)
 		go func(conn *SafeConn) {
-			defer wg.Done()
 			_ = conn.WriteJSON(payload)
 		}(sc)
 	}
-	wg.Wait()
 }

@@ -139,7 +139,7 @@ object ListeningStats {
         if (song.videoId.isBlank()) return
         val now = System.currentTimeMillis()
         val at = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
-        val dayKey = "${at.year}-${"%02d".format(at.monthValue)}-${"%02d".format(at.dayOfMonth)}"
+        val dayKey = "${at.year}-${at.monthValue.toString().padStart(2, '0')}-${at.dayOfMonth.toString().padStart(2, '0')}"
         synchronized(lock) {
             val bucket = bucketFor(YearMonth.from(at))
             val track = bucket.tracks.getOrPut(song.videoId) {
@@ -551,7 +551,7 @@ object ListeningStats {
             }
             repeat(24) { hours[it] += bucket.hours.getOrElse(it) { 0L } }
             bucket.days.forEach { (day, ms) ->
-                val date = "${bucket.month}-%02d".format(day)
+                val date = "${bucket.month}-${day.toString().padStart(2, '0')}"
                 days[date] = (days[date] ?: 0L) + ms
             }
             if (earliest == null || bucket.month < earliest!!) earliest = bucket.month
@@ -586,14 +586,17 @@ object ListeningStats {
             }
             // Merge day-level sub-buckets for the flat days map and cross-month totals.
             addDaySubs(bucket)
+            var included = false
             bucket.days.forEach { (day, ms) ->
-                val candidate = "${bucket.month}-%02d".format(day)
-                val date = runCatching { LocalDate.parse(candidate.replace("-", "/")) }.getOrNull()
+                val candidate = "${bucket.month}-${day.toString().padStart(2, '0')}"
+                val date = runCatching { LocalDate.parse(candidate) }.getOrNull()
                     ?: return@forEach
                 if (date >= range.first && date <= range.second) {
                     days[candidate] = (days[candidate] ?: 0L) + ms
+                    included = true
                 }
             }
+            if (included) earliest = earliest?.let { minOf(it, bucket.month) } ?: bucket.month
         }
 
         fun toSummary(period: ReplayPeriod, today: LocalDate): ReplaySummary {

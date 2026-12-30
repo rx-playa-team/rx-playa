@@ -1820,7 +1820,7 @@ object AppSettings {
         val editor = prefs.edit().putBoolean(KEY_HIGH_PERFORMANCE_MODE, value)
         if (value) {
             editor.putBoolean(KEY_REDUCE_ANIMATION, false)
-            editor.putBoolean(KEY_REDUCE_BLUR, false)
+            if (!lowRamDevice) editor.putBoolean(KEY_REDUCE_BLUR, false)
         }
         editor.apply()
     }
@@ -2367,9 +2367,21 @@ object AppSettings {
         detailSongSorts.value = detailSongSorts.value + (browseId to value)
         prefs.edit().putString(
             KEY_DETAIL_SONG_SORTS,
-            detailSongSorts.value.entries.joinToString(",") { (id, sort) -> "$id=${sort.name}" },
+            detailSongSorts.value.entries.joinToString(",") { (id, sort) ->
+                "${encodeSortKey(id)}=${sort.name}"
+            },
         ).apply()
     }
+
+    private fun encodeSortKey(raw: String): String = raw
+        .replace("%", "%25")
+        .replace(",", "%2C")
+        .replace("=", "%3D")
+
+    private fun decodeSortKey(raw: String): String = raw
+        .replace("%3D", "=")
+        .replace("%2C", ",")
+        .replace("%25", "%")
 
     fun setLocalMusicViewType(value: LibraryViewType) {
         localMusicViewType.value = value
@@ -2510,8 +2522,10 @@ object AppSettings {
         prefs.getString(KEY_DETAIL_SONG_SORTS, null)
             ?.split(",")
             ?.mapNotNull { entry ->
-                val id = entry.substringBefore('=', "")
-                val sort = SongSort.entries.firstOrNull { it.name == entry.substringAfter('=', "") }
+                val parts = entry.split("=", limit = 2)
+                if (parts.size != 2) return@mapNotNull null
+                val id = decodeSortKey(parts[0])
+                val sort = SongSort.entries.firstOrNull { it.name == parts[1] }
                 if (id.isBlank() || sort == null) null else id to sort
             }
             ?.toMap()
@@ -2617,6 +2631,7 @@ object AppSettings {
         "downloaded_tracks_metadata",
         "downloaded_collections",
         KEY_LOCAL_MUSIC_FOLDER_URI,
+        KEY_LOCAL_MUSIC_COVER,
         // A tree uri is a grant held by this install of this app on this
         // device: exported, it would point at a folder the other phone does not
         // have, and imported, it would silently take downloads away from the

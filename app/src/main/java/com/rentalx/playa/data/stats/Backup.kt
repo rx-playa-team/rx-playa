@@ -71,6 +71,8 @@ object Backup {
         runCatching {
             val buckets = ListeningStats.exportAll()
             val file = BackupFile(
+                app = APP_TAG,
+                version = SCHEMA_VERSION,
                 versionName = BuildConfig.VERSION_NAME,
                 exportedAt = Instant.now().toString(),
                 settings = AppSettings.exportPrefs().mapNotNull { (key, value) ->
@@ -111,8 +113,12 @@ object Backup {
             val file = runCatching { json.decodeFromString(BackupFile.serializer(), text) }
                 .getOrElse { error("That doesn't look like an RX Playa backup") }
             require(file.app in ACCEPTED_TAGS) { "That backup is from another app" }
-            require(file.version <= SCHEMA_VERSION) {
-                "That backup was written by a newer version of RX Playa"
+            require(file.version != null && file.version in 1..SCHEMA_VERSION) {
+                if (file.version != null && file.version > SCHEMA_VERSION) {
+                    "That backup was written by a newer version of RX Playa"
+                } else {
+                    "That doesn't look like an RX Playa backup"
+                }
             }
 
             ListeningStats.importAll(file.listening)
@@ -166,8 +172,8 @@ object Backup {
 
     @Serializable
     data class BackupFile(
-        val app: String = APP_TAG,
-        val version: Int = SCHEMA_VERSION,
+        val app: String? = null,
+        val version: Int? = null,
         /** Which build wrote it — for the reader, not for any logic here. */
         val versionName: String = "",
         val exportedAt: String = "",

@@ -125,6 +125,7 @@ Java_com_rentalx_playa_playback_smart_TrackFeatures_nativeAnalyze(
     jfloatArray samples,
     jdouble sample_rate,
     jdouble duration) {
+  try {
   if (samples == nullptr) {
     return env->NewStringUTF("{}");
   }
@@ -177,6 +178,9 @@ Java_com_rentalx_playa_playback_smart_TrackFeatures_nativeAnalyze(
   json += '}';
 
   return env->NewStringUTF(json.c_str());
+  } catch (...) {
+    return env->NewStringUTF("{}");
+  }
 }
 
 JNIEXPORT jdouble JNICALL
@@ -197,6 +201,7 @@ Java_com_rentalx_playa_playback_smart_TrackFeatures_nativeResample(
     jfloatArray samples,
     jdouble input_rate,
     jdouble output_rate) {
+  try {
   if (samples == nullptr) {
     return env->NewFloatArray(0);
   }
@@ -218,6 +223,9 @@ Java_com_rentalx_playa_playback_smart_TrackFeatures_nativeResample(
     env->SetFloatArrayRegion(result, 0, produced, resampled.data());
   }
   return result;
+  } catch (...) {
+    return env->NewFloatArray(0);
+  }
 }
 
 }  // extern "C"

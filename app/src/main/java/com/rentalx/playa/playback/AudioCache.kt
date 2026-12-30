@@ -1351,6 +1351,7 @@ object AudioCache {
     }
 
     private var job: Job? = null
+    @Volatile
     private var pendingQueue: List<String> = emptyList()
 
     /**
@@ -1611,6 +1612,8 @@ object AudioCache {
         val total = runCatching { StreamResolver.contentLength(videoId) }.getOrNull()
             ?: return false
 
+        val uri = Uri.parse("playa://watch?v=$videoId")
+        val key = cacheKeyOf(uri)
         var position = 0L
         while (position < total) {
             // Checked per chunk, not just once per pass: a track long enough
@@ -1619,13 +1622,13 @@ object AudioCache {
             // now" case the guard in [fetchWhole] exists for.
             if (pendingQueue.firstOrNull() != videoId) return false
             val length = minOf(CHUNK_BYTES, total - position)
-            if (cache.getCachedBytes(videoId, position, length) < length) {
+            if (cache.getCachedBytes(key, position, length) < length) {
                 fetch(videoId, position, length)
                 // Written nowhere means the entry is held elsewhere; the rest
                 // of this pass would be just as wasted. See [fetch] for why
                 // this can be true even though the fetch just above returned
                 // without error.
-                if (cache.getCachedBytes(videoId, position, length) < length) return false
+                if (cache.getCachedBytes(key, position, length) < length) return false
             }
             position += length
         }
@@ -2334,8 +2337,13 @@ object AudioCache {
      * [CacheWriter] fetches only the gaps, so a range already partly on disk —
      * from a track played earlier, or skipped back to — costs only the rest.
      */
-    private suspend fun fetch(videoId: String, position: Long, length: Long) =
-        fetch(videoId, Uri.parse("playa://watch?v=$videoId"), position, length)
+    private suspend fun fetch(videoId: String, position: Long, length: Long) {
+        val uri = Uri.parse("playa://watch?v=$videoId")
+        // The key factory may map this track to a #alt/#rendition sibling; the
+        // checks and the write must both use the key playback will read.
+        val key = cacheKeyOf(uri)
+        fetch(key, uri, position, length, pinKey = true)
+    }
 
     /**
      * [pinKey] forces the write to land under [cacheKey] instead of wherever

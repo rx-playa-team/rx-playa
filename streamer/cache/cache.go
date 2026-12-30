@@ -182,7 +182,10 @@ func (c *Cache) encode(ctx context.Context, key, dst, master string, done chan s
 	}
 	// CreateTemp is 0600; a reverse proxy running as another user has to be
 	// able to read what it serves.
-	_ = os.Chmod(dst, 0o644)
+	if err := os.Chmod(dst, 0o644); err != nil {
+		_ = os.Remove(dst)
+		return "", err
+	}
 	if c.Log != nil {
 		if fi, err := os.Stat(dst); err == nil {
 			c.Log.Printf("encoded %s in %.2fs (%d KiB)", key, time.Since(start).Seconds(), fi.Size()/1024)

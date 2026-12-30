@@ -88,7 +88,7 @@ export async function lookupLyrics(track: LyricsTrack, { only, onSource }: Looku
   if (!sequence.length) return null;
   const { paxsenixKey, preferSyllables } = useLyricsSettings.getState();
   // preferSyllables picks a different winner from the same answers, so it is part of the key.
-  const key = `${track.videoId}|${track.durationMs}|${track.title}|${track.artist}|${only ?? ''}|${sequence.join(',')}|${preferSyllables}`;
+  const key = `${track.videoId}|${track.durationMs}|${track.title}|${track.artist}|${only ?? ''}|${sequence.join(',')}|${preferSyllables}|${paxsenixKey}`;
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
 

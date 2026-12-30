@@ -48,8 +48,16 @@ async function loadPrefs(): Promise<Prefs> {
 }
 
 async function savePrefs(change: Partial<Prefs>): Promise<void> {
-  await browser.storage.local.set({ [PREFS_KEY]: { ...(await loadPrefs()), ...change } });
+	// Serialise read-modify-write so concurrent toggles cannot drop one field.
+	const run = prefsQueue.then(async () => {
+		const stored = (await browser.storage.local.get(PREFS_KEY))[PREFS_KEY] as Partial<Prefs> | undefined;
+		const current = { connected: stored?.connected ?? true, selectedChannelId: stored?.selectedChannelId ?? null };
+		await browser.storage.local.set({ [PREFS_KEY]: { ...current, ...change } });
+	});
+	prefsQueue = run.catch(() => undefined);
+	return run;
 }
+let prefsQueue: Promise<void> = Promise.resolve();
 
 // ---- Signing --------------------------------------------------------------------
 
@@ -312,21 +320,31 @@ interface Accounts {
 
 let cache: (Accounts & { at: number }) | null = null;
 let reading: Promise<Accounts> | null = null;
+let epoch = 0;
 
 async function accounts(refresh: boolean): Promise<Accounts> {
-  if (!refresh && cache && Date.now() - cache.at < ACCOUNTS_TTL_MS) return cache;
-  reading ??= readAccounts()
-    .then((read) => {
-      cache = { ...read, at: Date.now() };
-      return read;
-    })
-    .finally(() => (reading = null));
-  return reading;
+	if (!refresh && cache && Date.now() - cache.at < ACCOUNTS_TTL_MS) return cache;
+	if (!reading) {
+		const started = epoch;
+		let request: Promise<Accounts>;
+		request = readAccounts()
+			.then((read) => {
+				if (started === epoch) cache = { ...read, at: Date.now() };
+				return read;
+			})
+			.finally(() => {
+				if (reading === request) reading = null;
+			});
+		reading = request;
+	}
+	return reading;
 }
 
 /** Forgets the account list, after a sign-in or sign-out in the browser. */
 export function invalidateAccounts(): void {
-  cache = null;
+	cache = null;
+	reading = null;
+	epoch++;
 }
 
 export function isSessionCookie(cookie: { name: string; domain: string }): boolean {

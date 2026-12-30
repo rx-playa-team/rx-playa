@@ -311,14 +311,14 @@ object QueueShuffle {
         }
         val items = player.queueItems()
         val currentIndex = player.currentMediaItemIndex
-        val imminent = isNextItemImminent(player)
-        val from = if (imminent) currentIndex + 2 else currentIndex + 1
-        if (currentIndex !in items.indices || currentIndex + 1 >= items.size) {
+        if (currentIndex !in items.indices) {
             original = emptyList()
             _enabled.value = false
             AppSettings.setShuffleEnabled(false)
             return
         }
+        val imminent = currentIndex + 1 < items.size && isNextItemImminent(player)
+        val from = if (imminent) currentIndex + 2 else currentIndex + 1
 
         val currentItem = items[currentIndex]
         val isCurrentContext = currentItem.queueTier == QueueTier.CONTEXT
@@ -394,7 +394,10 @@ object QueueShuffle {
             val item = items[i]
             if (item.queueTier == QueueTier.CONTEXT) {
                 val idx = getCanonicalIndex(item, c)
-                if (idx != null && idx in canonicalList.indices && !existingByCanonical.containsKey(idx)) {
+                if (idx != null && idx in canonicalList.indices &&
+                    !(isCurrentContext && idx == resolvedCurrentIndex) &&
+                    !existingByCanonical.containsKey(idx)
+                ) {
                     existingByCanonical[idx] = item
                 } else if (i < currentIndex) {
                     unplacedHistory += item

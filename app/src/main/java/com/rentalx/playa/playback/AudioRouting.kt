@@ -161,10 +161,10 @@ object AudioRouting {
     }
 
     private fun systemDefault(infos: Array<AudioDeviceInfo>): AudioDeviceInfo? =
-        infos.firstOrNull { kindOf(it.type) == Kind.BLUETOOTH }
-            ?: infos.firstOrNull { kindOf(it.type) == Kind.WIRED }
-            ?: infos.firstOrNull { kindOf(it.type) == Kind.USB }
-            ?: infos.firstOrNull { kindOf(it.type) == Kind.HDMI }
+        infos.filter { kindOf(it.type) == Kind.BLUETOOTH }.minByOrNull { preferenceWithin(it.type) }
+            ?: infos.filter { kindOf(it.type) == Kind.WIRED }.minByOrNull { preferenceWithin(it.type) }
+            ?: infos.filter { kindOf(it.type) == Kind.USB }.minByOrNull { preferenceWithin(it.type) }
+            ?: infos.filter { kindOf(it.type) == Kind.HDMI }.minByOrNull { preferenceWithin(it.type) }
             ?: infos.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
 
     /**

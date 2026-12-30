@@ -265,13 +265,18 @@ func (s *Store) Ingest(ctx context.Context, t Track, r []Rendition) (created, ch
 				codec = excluded.codec, sample_rate = excluded.sample_rate, bits = excluded.bits,
 				bitrate = excluded.bitrate, bytes = excluded.bytes, source = excluded.source
 			WHERE renditions.bytes <> excluded.bytes OR renditions.bitrate <> excluded.bitrate
-			   OR renditions.codec <> excluded.codec`,
+			   OR renditions.codec <> excluded.codec OR renditions.sample_rate <> excluded.sample_rate
+			   OR renditions.bits <> excluded.bits OR renditions.source <> excluded.source`,
 			r[i].TrackID, r[i].Codec, r[i].SampleRate, r[i].Bits, r[i].Bitrate,
 			r[i].Bytes, r[i].Path, r[i].Source)
 		if err != nil {
 			return false, false, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, false, err
+		}
+		if n > 0 {
 			changed = true
 		}
 	}
@@ -301,7 +306,10 @@ func (s *Store) Ingest(ctx context.Context, t Track, r []Rendition) (created, ch
 		if err != nil {
 			return false, false, err
 		}
-		meta, _ := res.RowsAffected()
+		meta, err := res.RowsAffected()
+		if err != nil {
+			return false, false, err
+		}
 		if meta == 0 && changed {
 			// Only the files moved, not the tags: still bump the revision.
 			if _, err := tx.ExecContext(ctx, `UPDATE tracks SET rev=?, updated_at=? WHERE id=?`, rev, now, t.ID); err != nil {
@@ -336,12 +344,17 @@ func (s *Store) PutVariant(ctx context.Context, v Variant) error {
 			rate = excluded.rate, pitch_follows_rate = excluded.pitch_follows_rate,
 			reverb = excluded.reverb, verified = excluded.verified, path = excluded.path
 		WHERE variants.rate <> excluded.rate OR variants.verified <> excluded.verified
-		   OR variants.path <> excluded.path OR variants.reverb <> excluded.reverb`,
+		   OR variants.path <> excluded.path OR variants.reverb <> excluded.reverb
+		   OR variants.pitch_follows_rate <> excluded.pitch_follows_rate`,
 		v.TrackID, v.Kind, v.Rate, boolInt(v.PitchFollowsRate), boolInt(v.Reverb), boolInt(v.Verified), v.Path)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return nil
 	}
 
@@ -485,7 +498,11 @@ func (s *Store) DeleteTrack(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO tombstones (track_id, rev) VALUES (?,?)`, id, rev); err != nil {
@@ -516,8 +533,11 @@ type TrackStats struct {
 
 // Search returns tracks whose title or artist contains q.
 func (s *Store) Search(ctx context.Context, q string, limit int) ([]Track, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
 	}
 	like := "%" + escapeLike(strings.ToLower(q)) + "%"
 	rows, err := s.db.QueryContext(ctx, `

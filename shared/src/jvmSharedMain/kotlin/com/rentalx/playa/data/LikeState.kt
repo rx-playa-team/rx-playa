@@ -48,7 +48,10 @@ object LikeState {
     /** Restores durable local/provider ratings without presenting them as new taps. */
     fun restore(statuses: Map<String, LikeStatus>) {
         if (statuses.isEmpty()) return
-        _overrides.value = _overrides.value + statuses
+        val next = statuses.toMutableMap()
+        // Explicit taps made this session win over a stale durable snapshot.
+        _userChanges.value.forEach { (id, status) -> next[id] = status }
+        _overrides.value = next
     }
 
     fun clear() {

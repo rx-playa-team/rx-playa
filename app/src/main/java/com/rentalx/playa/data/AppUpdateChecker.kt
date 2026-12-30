@@ -691,8 +691,10 @@ object AppUpdateChecker {
                         var readTotal = 0L
                         while (true) {
                             if (downloadCancelled) {
-                                _download.value = DownloadState.Idle
-                                return@withContext
+                                // Throw rather than return: runCatching's onFailure is
+                                // what removes the partial file from the cache and
+                                // settles the state to Idle.
+                                error("Download cancelled")
                             }
                             val read = input.read(buffer)
                             if (read == -1) break

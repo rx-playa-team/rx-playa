@@ -107,8 +107,8 @@ object VkIdAuth {
         return refreshLock.withLock {
             val latest = store.vkAccessToken ?: return@withLock null
             if (store.vkTokenExpiresAtMs > System.currentTimeMillis() + 60_000L) return@withLock latest
-            val refresh = store.vkRefreshToken ?: return@withLock latest
-            val device = store.vkDeviceId ?: return@withLock latest
+            val refresh = store.vkRefreshToken ?: return@withLock null
+            val device = store.vkDeviceId ?: return@withLock null
             try {
                 val state = newOAuthState()
                 val root = post(

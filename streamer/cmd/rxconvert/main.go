@@ -38,6 +38,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "rxconvert: -in and -out are required")
 		os.Exit(2)
 	}
+	if *jobs < 1 {
+		fmt.Fprintln(os.Stderr, "rxconvert: -jobs must be at least 1")
+		os.Exit(2)
+	}
+	inAbs, inErr := filepath.Abs(*inDir)
+	outAbs, outErr := filepath.Abs(*outDir)
+	if inErr == nil && outErr == nil && filepath.Clean(inAbs) == filepath.Clean(outAbs) {
+		fmt.Fprintln(os.Stderr, "rxconvert: -out must differ from -in (converting in place would truncate sources)")
+		os.Exit(2)
+	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "rxconvert: ffmpeg not found")
@@ -75,6 +85,11 @@ func main() {
 					continue
 				}
 				dst := filepath.Join(*outDir, rel)
+				if samePath(src, dst) {
+					fmt.Fprintf(os.Stderr, "rxconvert: %s: refusing to overwrite source\n", src)
+					failed.Add(1)
+					continue
+				}
 				if *dryRun {
 					fmt.Println(src, "->", dst)
 					continue
@@ -118,6 +133,17 @@ func main() {
 	if failed.Load() > 0 {
 		os.Exit(1)
 	}
+}
+
+func samePath(a, b string) bool {
+	aa, errA := filepath.Abs(a)
+	bb, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && filepath.Clean(aa) == filepath.Clean(bb) {
+		return true
+	}
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
 func probeRate(path string) (int, error) {

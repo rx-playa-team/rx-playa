@@ -176,10 +176,13 @@ internal fun TopPicksShelf(
                     state = rowState,
                 ) {
                     itemsIndexed(picks, key = { index, pick -> "$index:${pick.kind}:${pick.title}" }) { index, pick ->
+                        val onClipFound: (Boolean) -> Unit = remember(pick, hasClip) {
+                            { found -> hasClip[index] = found }
+                        }
                         CompositionLocalProvider(
                             LocalClipSlot provides ClipSlot(
                                 mayPlay = index == owner,
-                                onClipFound = { found -> hasClip[index] = found },
+                                onClipFound = onClipFound,
                             ),
                         ) {
                             TopPickCard(
@@ -531,7 +534,7 @@ private fun CardMotion(
     val slot = LocalClipSlot.current
     val reportFound by rememberUpdatedState(slot?.onClipFound)
     val found = clip != null
-    DisposableEffect(found) {
+    DisposableEffect(found, slot?.onClipFound) {
         reportFound?.invoke(found)
         onDispose { reportFound?.invoke(false) }
     }

@@ -589,8 +589,8 @@ internal fun CurrentLyricStrip(
     // strip level.  This lets us override the parent Column's forced
     // CenterHorizontally alignment and flush RTL lines to the right edge.
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
-    var stripRtl by remember { mutableStateOf(false) }
-    var activeText by remember { mutableStateOf("") }
+    var activeText = ""
+    var stripRtl = false
     if (isSynced) {
         val clock = rememberLyricClock(trackKey, playhead, isPlaying)
         val index by remember(lines) {
@@ -610,7 +610,7 @@ internal fun CurrentLyricStrip(
         stripRtl = isRtl(activeText)
     }
 
-    val align: Alignment = if (stripRtl) Alignment.CenterStart else Alignment.CenterStart
+    val align: Alignment = Alignment.CenterStart
 
     CompositionLocalProvider(LocalLayoutDirection provides if (stripRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
         Box(
@@ -1302,12 +1302,10 @@ private fun horizontalAt(
         if (rawNext > lineEndVisible) {
             // At or past the visible end: use the all-end edge.
             val rtl = layout.getParagraphDirection(
-                visualLine.coerceAtMost(lineEndAll).coerceIn(0, textLen - 1)
+                index.coerceIn(0, (textLen - 1).coerceAtLeast(0))
             ) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl
             val farLeft = layout.getLineLeft(visualLine)
             val farRight = layout.getLineRight(visualLine)
-            // For RTL, the "far" edge in character order is getLineLeft;
-            // for LTR it is getLineRight.  We detect by comparing the two:
             if (rtl) farLeft else farRight
         } else {
             layout.xOn(rawNext.coerceAtMost(lineEndVisible), visualLine, 0f)

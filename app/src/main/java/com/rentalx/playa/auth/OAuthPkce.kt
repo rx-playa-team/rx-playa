@@ -31,13 +31,20 @@ object OAuthRedirect {
     private val mutable = MutableStateFlow<Uri?>(null)
     val pending = mutable.asStateFlow()
 
+    /** Marks an intent as already read; a recreated activity keeps its original intent. */
+    private const val EXTRA_CONSUMED = "playa.oauthConsumed"
+
     fun consume(intent: Intent?) {
-        val uri = intent?.data ?: return
+        if (intent == null || intent.getBooleanExtra(EXTRA_CONSUMED, false)) return
+        val uri = intent.data ?: return
         val soundCloud = uri.scheme.equals("rxmusic", true) &&
             uri.host.equals("oauth", true) && uri.path == "/soundcloud"
         val vk = uri.scheme.equals(BuildConfig.VK_ID_REDIRECT_SCHEME, true) &&
             uri.host.equals("vk.ru", true)
-        if (soundCloud || vk) mutable.value = uri
+        if (soundCloud || vk) {
+            intent.putExtra(EXTRA_CONSUMED, true)
+            mutable.value = uri
+        }
     }
 
     fun handled(uri: Uri) {

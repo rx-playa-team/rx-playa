@@ -342,7 +342,8 @@ internal object BitPerfectOutput {
         }
         currentFailures(mode, deviceId).add(key(mode, deviceId, sampleRate, channels, sourceBits))
         Log.i(TAG, "Bit-perfect output unavailable ($reason) for $sampleRate Hz/$channels ch/$sourceBits-bit")
-        _status.value = Status(fallbackReason = reason)
+        val current = _status.value
+        _status.value = if (current.active) current.copy(fallbackReason = reason) else Status(fallbackReason = reason)
         recomputeReady()
     }
 

@@ -36,6 +36,7 @@ import com.rentalx.playa.playback.smart.echoTailSeconds
 import com.rentalx.playa.playback.smart.planTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -785,6 +786,11 @@ class CrossfadeController(
                 )
             }
         }
+    }
+
+    /** Notifies the transition machinery that a non-current queue row changed. */
+    fun onQueueModified() {
+        if (phase != Phase.IDLE && phase != Phase.BAILING) bail()
     }
 
     fun release() {
@@ -1833,7 +1839,7 @@ class CrossfadeController(
         player.volume = rise
         out.volume = if (ranOn(out)) 0f else fall
         onBlendHeadroom(
-            headroomFor(mixRise(outgoingAt), outgoingLevel(elapsed / wallSpan + tracks.outgoingLeadMs() / span.toFloat(), wallSpan)),
+            headroomFor(mixRise(incomingAt), outgoingLevel(outgoingAt, wallSpan)),
         )
         if (render.phaseLock) holdPhase(out, player, progress)
 
@@ -2240,9 +2246,17 @@ class CrossfadeController(
         val id = item.mediaId
         if (!lyricsAsked.add(id)) return
         scope.launch(Dispatchers.IO) {
-            val lines = runCatching { syncedLines(item, durationMs) }
-                .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()
+            val lines = try {
+                syncedLines(item, durationMs)
+            } catch (cancelled: CancellationException) {
+                lyricsAsked.remove(id)
+                throw cancelled
+            } catch (_: Exception) {
+                // Transient failure: allow a later attempt instead of pinning
+                // "waiting on lyrics" for the life of the process.
+                lyricsAsked.remove(id)
+                return@launch
+            }
             // Only line-synced lyrics say where a voice is; plain text says nothing about time.
             val spans = lines?.takeIf { found -> found.count { it.timeMs > 0 } >= 4 }?.let { found ->
                 LoopMix.sungSpans(
@@ -2394,16 +2408,24 @@ class CrossfadeController(
         )
         loopBuildJob = scope.launch {
             val began = SystemClock.elapsedRealtime()
-            val session = withContext(Dispatchers.Default) {
-                runCatching {
-                    LoopMixSession.build(plan, outItem.mediaId, inItem.mediaId, sampleRate, inLevel) { side, from, to ->
-                        if (side == LoopMix.Side.OUT) {
-                            loopRegion(outItem, durationMs, from, to, sampleRate)
-                        } else {
-                            loopRegion(inItem, nextDurationMs, from, to, sampleRate)
+            var built: LoopMixSession? = null
+            val session = try {
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        LoopMixSession.build(plan, outItem.mediaId, inItem.mediaId, sampleRate, inLevel) { side, from, to ->
+                            if (side == LoopMix.Side.OUT) {
+                                loopRegion(outItem, durationMs, from, to, sampleRate)
+                            } else {
+                                loopRegion(inItem, nextDurationMs, from, to, sampleRate)
+                            }
                         }
-                    }
-                }.onFailure { Log.w(TAG, "loop build failed", it) }.getOrNull()
+                    }.onFailure { Log.w(TAG, "loop build failed", it) }.getOrNull().also { built = it }
+                }
+            } catch (cancelled: CancellationException) {
+                // withContext can throw after the block already returned the
+                // session; close what it built rather than leaking the native decks.
+                built?.close()
+                throw cancelled
             }
             if (phase != Phase.LOOP_ARMING || outgoing !== out) {
                 session?.close()
@@ -2672,9 +2694,14 @@ class CrossfadeController(
 
     /** Frees the renderer once the retired sink is certain to have stopped calling it. */
     private fun closeLater(renderer: LoopMixRenderer) {
-        scope.launch {
-            delay(LOOP_RENDERER_CLOSE_DELAY_MS)
-            renderer.close()
+        // UNDISPATCHED + finally: even when the service scope is already or
+        // becomes cancelled (onDestroy), the native handle is still closed.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                delay(LOOP_RENDERER_CLOSE_DELAY_MS)
+            } finally {
+                renderer.close()
+            }
         }
     }
 
@@ -2844,8 +2871,9 @@ class CrossfadeController(
             // moved and the standby is the one to throw away.
             outgoing?.let { out ->
                 out.volume = 1f
-                // Sped up for a blend that never came: walk it back like any stretch.
-                if (outgoingPlaybackRate != 1.0) {
+                // Sped up for a blend that never came: walk it back like any stretch —
+                // only if the ramp actually started (rampStep > 0).
+                if (outgoingPlaybackRate != 1.0 && rampStep > 0) {
                     beginEase(out, outgoingPlaybackRate, out.currentMediaItem?.let(analysisFor) ?: TrackAnalysis())
                 }
             }

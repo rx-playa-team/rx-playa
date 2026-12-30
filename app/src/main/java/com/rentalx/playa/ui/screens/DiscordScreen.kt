@@ -349,6 +349,19 @@ fun DiscordScreen(
                         },
                         onClick = { onOpenDialog(DiscordDialog.BUTTON_1) },
                     )
+                    RowDivider()
+                    SettingsRow(
+                        icon = SfIcons.SmartButton,
+                        title = stringResource(R.string.second_button),
+                        subtitle = button2Text.ifEmpty { DiscordRPC.DEFAULT_BUTTON_2 },
+                        trailing = {
+                            IosSwitch(
+                                checked = button2Visible,
+                                onCheckedChange = AppSettings::setDiscordButton2Visible,
+                            )
+                        },
+                        onClick = { onOpenDialog(DiscordDialog.BUTTON_2) },
+                    )
                 }
             }
         }
@@ -367,8 +380,8 @@ fun DiscordScreen(
                 audioQuality = discordAudioQualityLine(nerdStats).takeIf { showAudioQuality },
                 button1Text = button1Text,
                 button1Visible = button1Visible,
-                button2Text = "",
-                button2Visible = false,
+                button2Text = button2Text,
+                button2Visible = button2Visible,
             )
         }
 

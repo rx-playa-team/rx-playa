@@ -15,16 +15,36 @@ declare const __SITE_ORIGINS__: string[];
 
 /** The popup asks the background, like the page does, so both see one state. */
 async function call<M extends BridgeMethod>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
-  const response = (await browser.runtime.sendMessage({
-    channel: BRIDGE_CHANNEL,
-    protocol: BRIDGE_PROTOCOL,
-    direction: 'to-extension',
-    id: `popup-${Date.now().toString(36)}`,
-    method,
-    params,
-  })) as BridgeResponse<M>;
-  if (!response.ok) throw new Error(response.error.message);
-  return response.result;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The extension did not answer in time.')), 15_000);
+  });
+  try {
+    const response = (await Promise.race([
+      browser.runtime.sendMessage({
+        channel: BRIDGE_CHANNEL,
+        protocol: BRIDGE_PROTOCOL,
+        direction: 'to-extension',
+        id: `popup-${Date.now().toString(36)}`,
+        method,
+        params,
+      }),
+      timeout,
+    ])) as BridgeResponse<M>;
+    if (!response.ok) throw new Error(response.error.message);
+    return response.result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Shows a failed action instead of leaving an unhandled rejection. */
+function act(run: () => Promise<unknown>): void {
+  void run().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    const row = el('li', 'row problem', message);
+    list.append(row);
+  });
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
@@ -62,10 +82,10 @@ function youtubeRow(state: YtAuthState | null, refresh: (state: YtAuthState) => 
     if (state.connected) {
       // Signed in, but the account couldn't be read: say why, and offer another try.
       action = el('button', 'action', 'Retry');
-      action.onclick = () => void call('yt.authState', { refresh: true }).then(refresh);
+      action.onclick = () => act(() => call('yt.authState', { refresh: true }).then(refresh));
     } else {
       action = el('button', 'action', 'Connect');
-      action.onclick = () => void call('yt.setConnected', { connected: true }).then(refresh);
+      action.onclick = () => act(() => call('yt.setConnected', { connected: true }).then(refresh));
     }
   } else {
     if (state.active.avatarUrl) {
@@ -78,7 +98,7 @@ function youtubeRow(state: YtAuthState | null, refresh: (state: YtAuthState) => 
     who.append(el('span', 'title', state.active.name), el('span', 'detail', state.active.handle ?? 'YouTube Music'));
     action = el('button', 'action', 'Disconnect');
     action.title = 'Stop using this account in Playa. You stay signed in to YouTube.';
-    action.onclick = () => void call('yt.setConnected', { connected: false }).then(refresh);
+    action.onclick = () => act(() => call('yt.setConnected', { connected: false }).then(refresh));
   }
   row.append(avatar, who, action);
   if (state.problem) {
@@ -113,20 +133,20 @@ function spotifyRow(state: SpotifyAuthState | null): HTMLLIElement {
   let action: HTMLElement;
   if (!state.browserSignedIn) {
     who.append(el('span', 'title', 'Spotify'), el('span', 'detail', 'Not signed in in this browser'));
-    action = button('Sign in', () => void call('spotify.signIn', {}));
+    action = button('Sign in', () => act(() => call('spotify.signIn', {})));
   } else if (!state.connected) {
     who.append(el('span', 'title', 'Spotify'), el('span', 'detail', 'Disconnected'));
-    action = button('Connect', () => void call('spotify.setConnected', { connected: true }).then(setSpotify));
+    action = button('Connect', () => act(() => call('spotify.setConnected', { connected: true }).then(setSpotify)));
   } else if (!state.signedIn) {
     const detail = el('span', 'detail', 'Couldn’t read your account');
     if (state.problem) detail.title = state.problem;
     who.append(el('span', 'title', 'Spotify'), detail);
-    action = button('Retry', () => void call('spotify.authState', { refresh: true }).then(setSpotify));
+    action = button('Retry', () => act(() => call('spotify.authState', { refresh: true }).then(setSpotify)));
   } else {
     who.append(el('span', 'title', state.user?.name ?? 'Spotify'), el('span', 'detail', 'Spotify'));
     action = button(
       'Disconnect',
-      () => void call('spotify.setConnected', { connected: false }).then(setSpotify),
+      () => act(() => call('spotify.setConnected', { connected: false }).then(setSpotify)),
       'Stop using this account in Playa. You stay signed in to Spotify.',
     );
   }
@@ -143,7 +163,7 @@ function discordRow(state: DiscordState | null): HTMLLIElement | null {
   let action: HTMLElement;
   if (!state.connected || !state.user) {
     who.append(el('span', 'title', 'Discord'), el('span', 'detail', 'Not connected'));
-    action = button('Connect', () => void call('discord.connect', {}).then(() => window.close()));
+    action = button('Connect', () => act(() => call('discord.connect', {}).then(() => window.close())));
   } else {
     const detail =
       state.gateway === 'ready'
@@ -156,7 +176,7 @@ function discordRow(state: DiscordState | null): HTMLLIElement | null {
               ? 'On, waiting for a song'
               : 'Presence off';
     who.append(el('span', 'title', state.user.name), el('span', 'detail', detail));
-    action = button('Disconnect', () => void call('discord.disconnect', {}).then(setDiscord), 'Forget this Discord account.');
+    action = button('Disconnect', () => act(() => call('discord.disconnect', {}).then(setDiscord)), 'Forget this Discord account.');
   }
   row.append(avatarOf(state.user?.avatarUrl), who, action);
   return row;
@@ -196,8 +216,6 @@ const site = document.getElementById('site') as HTMLAnchorElement;
 site.href = __SITE_ORIGINS__[0] ?? '#';
 
 render();
-call('yt.authState', {})
-  .then(setYoutube)
-  .catch(() => list.replaceChildren(simpleRow('YouTube Music', 'Couldn’t read the session')));
-call('spotify.authState', {}).then(setSpotify).catch(() => undefined);
-call('discord.state', {}).then(setDiscord).catch(() => undefined);
+act(() => call('yt.authState', {}).then(setYoutube));
+act(() => call('spotify.authState', {}).then(setSpotify));
+act(() => call('discord.state', {}).then(setDiscord));

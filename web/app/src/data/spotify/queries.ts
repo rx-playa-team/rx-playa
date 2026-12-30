@@ -28,6 +28,9 @@ export function useSpotifyPlaylistInfo(playlistId: string) {
 /** How many tracks are looked up on YouTube Music at once (MainViewModel.SPOTIFY_MATCH_PARALLELISM). */
 const MATCH_PARALLELISM = 6;
 
+/** Back-off before retrying a lookup that threw, rather than calling it a miss. */
+const MATCH_RETRY_MS = 5_000;
+
 export interface SpotifyRows {
   status: 'loading' | 'ready' | 'error';
   error: unknown;
@@ -52,6 +55,8 @@ class PlaylistJob {
   private readonly listeners = new Set<() => void>();
   private fetching = false;
   private readonly inFlight = new Set<number>();
+  private readonly retryAt = new Map<number, number>();
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly playlistId: string) {}
 
@@ -93,22 +98,48 @@ class PlaylistJob {
 
   /** Keeps up to MATCH_PARALLELISM lookups going, in order, while someone is looking. */
   private pump() {
-    while (this.inFlight.size < MATCH_PARALLELISM && this.listeners.size > 0) {
-      const index = this.state.rows.findIndex((r, i) => r.unavailable === 'matching' && !this.inFlight.has(i));
-      if (index < 0) return;
+    if (this.listeners.size === 0) return;
+    const now = Date.now();
+    let nextRetry = Infinity;
+    while (this.inFlight.size < MATCH_PARALLELISM) {
+      let index = -1;
+      for (let i = 0; i < this.state.rows.length; i++) {
+        const row = this.state.rows[i]!;
+        if (row.unavailable !== 'matching' || this.inFlight.has(i)) continue;
+        const at = this.retryAt.get(i) ?? 0;
+        if (at <= now) {
+          index = i;
+          break;
+        }
+        nextRetry = Math.min(nextRetry, at);
+      }
+      if (index < 0) break;
       this.inFlight.add(index);
       const track = this.source[index]!;
       void matchToYouTube(track)
-        .catch(() => null)
         .then((found) => {
+          this.retryAt.delete(index);
           const rows = [...this.state.rows];
           rows[index] = found ?? pendingTrack(track, 'missing');
           this.emit({ rows });
+        })
+        .catch(() => {
+          // A thrown lookup (timeout, extension hiccup) is not "not on YouTube
+          // Music": keep the row matching and retry it, rather than pinning a
+          // false 'missing' on it for the session.
+          this.retryAt.set(index, Date.now() + MATCH_RETRY_MS);
+          this.emit({});
         })
         .finally(() => {
           this.inFlight.delete(index);
           this.pump();
         });
+    }
+    if (nextRetry < Infinity && this.retryTimer === undefined) {
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        this.pump();
+      }, Math.max(0, nextRetry - Date.now()));
     }
   }
 }

@@ -57,7 +57,7 @@ object SmbRepository {
     }
 
     private fun streamUrl(host: String, share: String, path: String): String =
-        "smb://${SmbConfig.normalizeHost(host)}/${share.trim().trim('/')}/${path.trim('/')}"
+        SmbConfig.streamUrl(host, share, path)
 
     private fun dirKey(path: String): String =
         path.trim('/').substringBeforeLast('/', "").lowercase(java.util.Locale.ROOT)

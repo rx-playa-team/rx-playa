@@ -81,8 +81,10 @@ func BenchmarkDecodeOnly(b *testing.B) {
 	}
 	b.StopTimer()
 	_ = sinks
-	per := time.Duration(b.Elapsed().Nanoseconds() / int64(b.N))
-	if per > 0 {
-		b.ReportMetric(60.0/per.Seconds(), "x-realtime")
+	if b.N > 0 {
+		per := time.Duration(b.Elapsed().Nanoseconds() / int64(b.N))
+		if per > 0 {
+			b.ReportMetric(60.0/per.Seconds(), "x-realtime")
+		}
 	}
 }

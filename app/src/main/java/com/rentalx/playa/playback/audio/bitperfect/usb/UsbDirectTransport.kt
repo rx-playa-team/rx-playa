@@ -131,8 +131,9 @@ internal class UsbDirectTransport private constructor(
     override fun release() {
         // Leave the DAC at the volume it had before this stream lowered it;
         // the next owner, Android's driver or another app, expects that level.
-        // Pointless once it is unplugged, and a closed handle cannot be asked.
-        if (handle != 0L && failure == null) {
+        // Even after a transport failure the handle can still be closed, so
+        // attempt the restore; an unplugged DAC just fails quietly.
+        if (handle != 0L) {
             volumeControl?.let { volume -> runCatching { synchronized(volume) { volume.restore(control) } } }
         }
         // The worker joins (cancelling and acknowledging every transfer, then

@@ -36,6 +36,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -318,8 +319,15 @@ private fun ReorderableSourceList(
     onReorder: (List<LyricsSource>) -> Unit,
     onToggle: (LyricsSource) -> Unit,
 ) {
-    var liveOrder by remember(order) { mutableStateOf(order) }
+    var liveOrder by remember { mutableStateOf(order) }
+    val latestOrder by rememberUpdatedState(order)
     var draggedSource by remember { mutableStateOf<LyricsSource?>(null) }
+    // The gesture coroutine and auto-scroll closure outlive a recomposition;
+    // keep one state object and mirror external order changes into it rather
+    // than replacing the state (which would leave the drag mutating an orphan).
+    LaunchedEffect(order) {
+        if (draggedSource == null) liveOrder = order
+    }
 
     /** Distance the finger has covered since this gesture began, in pixels. */
     var totalDrag by remember { mutableStateOf(0f) }
@@ -531,7 +539,7 @@ private fun ReorderableSourceList(
                                             draggedSource = null
                                             totalDrag = 0f
                                             autoScroll.setSpeed(0f)
-                                            liveOrder = order
+                                            liveOrder = latestOrder
                                         },
                                     )
                                 },

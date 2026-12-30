@@ -264,15 +264,17 @@ internal fun rememberSmoothFraction(
     durationMs: Long,
 ): () -> Float {
     val fraction = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(position, isPlaying, durationMs) {
+    val speed by PlayerSettings.playbackSpeed.collectAsStateWithLifecycle()
+    LaunchedEffect(position, isPlaying, durationMs, speed) {
         val duration = durationMs.coerceAtLeast(1L).toFloat()
-        snapshotFlow { position.positionMs }.collectLatest { posMs ->
+        snapshotFlow { position.positionMs to position.sampledAtNanos }.collectLatest { (posMs, sampledAtNanos) ->
             fraction.floatValue = (posMs / duration).coerceIn(0f, 1f)
             if (!isPlaying) return@collectLatest
-            val sampledAt = withFrameNanos { it }
+            val sampledAt = if (sampledAtNanos > 0L) sampledAtNanos else withFrameNanos { it }
             while (isActive) {
                 withFrameNanos { now ->
-                    val advancedMs = posMs + (now - sampledAt) / 1_000_000L
+                    val elapsedMs = ((now - sampledAt) / 1_000_000L).coerceAtLeast(0L) * speed
+                    val advancedMs = posMs + elapsedMs
                     fraction.floatValue = (advancedMs / duration).coerceIn(0f, 1f)
                 }
             }
@@ -288,14 +290,16 @@ internal fun rememberSmoothFraction(
     durationMs: Long,
 ): () -> Float {
     val fraction = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(positionMs, isPlaying, durationMs) {
+    val speed by PlayerSettings.playbackSpeed.collectAsStateWithLifecycle()
+    LaunchedEffect(positionMs, isPlaying, durationMs, speed) {
         val duration = durationMs.coerceAtLeast(1L).toFloat()
         fraction.floatValue = (positionMs / duration).coerceIn(0f, 1f)
         if (!isPlaying) return@LaunchedEffect
         val sampledAt = withFrameNanos { it }
         while (isActive) {
             withFrameNanos { now ->
-                val advancedMs = positionMs + (now - sampledAt) / 1_000_000L
+                val elapsedMs = ((now - sampledAt) / 1_000_000L).coerceAtLeast(0L) * speed
+                val advancedMs = positionMs + elapsedMs
                 fraction.floatValue = (advancedMs / duration).coerceIn(0f, 1f)
             }
         }
@@ -384,7 +388,7 @@ internal fun rememberPlayerVolume(): PlayerVolume {
 
     // Glide to the level the system reports, but never fight the finger — a
     // drag writes the level, which calls straight back through here.
-    LaunchedEffect(systemVolume) {
+    LaunchedEffect(systemVolume, volume.dragging) {
         if (!volume.dragging) {
             volume.level.animateTo(systemVolume, tween(durationMillis = 220, easing = FastOutSlowInEasing))
         }

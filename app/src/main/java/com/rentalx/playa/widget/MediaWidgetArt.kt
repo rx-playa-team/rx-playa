@@ -120,7 +120,7 @@ internal object MediaWidgetArt {
         canvas.scrimBottom(bandPx)
 
         val rounded = composed.withRoundedCorners(cornerRadiusPx)
-        composed.recycle()
+        if (rounded !== composed) composed.recycle()
         if (!failed) cacheKey?.let { composites.put(it, rounded) }
         return rounded
     }
@@ -232,7 +232,7 @@ internal object MediaWidgetArt {
         // A little of the wallpaper through it too, so the capsule sits on
         // the home screen rather than being pasted over it.
         val rounded = composed.withRoundedCorners(heightPx / 2f, PILL_ALPHA)
-        composed.recycle()
+        if (rounded !== composed) composed.recycle()
         if (!failed && key != null) composites.put(pillKey(key, widthPx, heightPx), rounded)
         return rounded
     }

@@ -154,7 +154,12 @@ export function prefetchPageData(pathname: string): void {
     if (kind === 'new') void queryClient.prefetchQuery(exploreQuery());
     return;
   }
-  const decoded = decodeURIComponent(id);
+  let decoded = id;
+  try {
+    decoded = decodeURIComponent(id);
+  } catch {
+    // Malformed escape: keep the raw segment instead of throwing during prefetch.
+  }
   if (kind === 'album') void queryClient.prefetchQuery(albumQuery(decoded));
   else if (kind === 'artist') void queryClient.prefetchQuery(artistQuery(decoded));
   else if (kind === 'playlist') void queryClient.prefetchInfiniteQuery(playlistQuery(decoded));
@@ -181,9 +186,9 @@ export const libraryQuery = (section: LibrarySection) =>
     staleTime: 2 * 60_000,
   });
 
-export function useLibrary(section: LibrarySection) {
+export function useLibrary(section: LibrarySection | null) {
   const signedIn = useSignedIn();
-  return useInfiniteQuery({ ...libraryQuery(section), enabled: signedIn });
+  return useInfiniteQuery({ ...libraryQuery(section ?? 'playlists'), enabled: signedIn && !!section });
 }
 
 /** The sidebar's playlist list. */

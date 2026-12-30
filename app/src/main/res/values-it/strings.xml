@@ -1601,7 +1601,6 @@
     <string name="google_web_signin_action">Sign in through Google</string>
     <string name="yandex_search_unavailable">Yandex Music does not answer from this network. A VPN or your own VLESS key in settings is needed.</string>
     <string name="search_sources_unavailable">No answer from: %1$s</string>
-    <string name="search_source_vk" translatable="false">VK Music</string>
     <string name="google_open_browser_action">Open in browser</string>
     <string name="playlist_local_only_note">Questo brano non è di YouTube, quindi finisce in una playlist su questo dispositivo.</string>
     <string name="show_less">Mostra meno</string>

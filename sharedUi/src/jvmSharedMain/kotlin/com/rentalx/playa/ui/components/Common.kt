@@ -411,7 +411,7 @@ fun SwipeToQueueBox(
             if (value != SwipeToDismissBoxValue.Settled && currentOnSwipeToQueue != null) {
                 val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (e: Exception) { 0f }
                 // Only queue if the physical drag reached half the box width, ignoring short accidental flings.
-                if (abs(offset) >= boxWidth * 0.45f) {
+                if (abs(offset) >= boxWidth * 0.5f) {
                     haptics.play(Haptic.Select)
                     currentOnSwipeToQueue?.invoke()
                 }
@@ -423,12 +423,12 @@ fun SwipeToQueueBox(
     swipeStateHolder.value = swipeState
 
     // The row reveals "Queue" from the first pixel of the drag, but it only
-    // *commits* past 45% of the width — so without this the label is a promise
+    // *commits* past 50% of the width — so without this the label is a promise
     // the finger can't check. One light tick at the crossing is the whole point:
     // let go now and it queues.
     LaunchedEffect(swipeState, boxWidth) {
         if (boxWidth <= 0f) return@LaunchedEffect
-        val armAt = boxWidth * 0.45f
+        val armAt = boxWidth * 0.5f
         var armed = false
         snapshotFlow { try { swipeState.requireOffset() } catch (e: Exception) { 0f } }
             .collect { offset ->

@@ -118,5 +118,18 @@ object ListenBrainzManager {
         return (minutes * 60 + seconds) * 1000
     }
 
-    private fun escapeJson(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+    private fun escapeJson(s: String): String = buildString(s.length + 8) {
+        for (char in s) {
+            when (char) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (char.code < 0x20) append("\\u%04x".format(java.util.Locale.ROOT, char.code)) else append(char)
+            }
+        }
+    }
 }

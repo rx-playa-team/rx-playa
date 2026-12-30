@@ -147,7 +147,7 @@ class FlashMusicSource(
         albumName = album.ifBlank { null },
         // The cover embedded in the master, extracted and scaled by the server.
         // A track with none answers 404 and the app draws its placeholder.
-        thumbnailUrl = "$base/api/v1/tracks/$id/art",
+        thumbnailUrl = trackUrl(id, "art"),
         // What this server *can* serve, which is not the tier asked for at
         // playback time: one catalogue holding two copies of a recording is
         // decided on before either is asked for a URL, and a row that says
@@ -264,8 +264,16 @@ class FlashMusicSource(
             )
         }
 
+        val streamUrl = "$base/api/v1/tracks".toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addPathSegment(trackId)
+            ?.addPathSegment("stream")
+            ?.addQueryParameter("tier", tier)
+            ?.build()
+            ?.toString()
+            ?: return null
         return SourceStream(
-            url = "$base/api/v1/tracks/$trackId/stream?tier=$tier",
+            url = streamUrl,
             format = format,
             durationSec = row?.durationMs?.takeIf { it > 0 }?.let { (it / 1000).toInt() },
         )
@@ -295,12 +303,22 @@ class FlashMusicSource(
      * guessed and the duration check the queue relies on was skipped.
      */
     private fun fetchTrack(trackId: String): FlashTrack? {
-        val body = fetch("$base/api/v1/tracks/" + trackId) ?: return null
+        val body = fetch(trackUrl(trackId) ?: return null) ?: return null
         return runCatching {
             json.decodeFromJsonElement(FlashTrack.serializer(), json.parseToJsonElement(body))
         }.onFailure {
             TrackLog.w(TAG, "${config.displayName}: unreadable track $trackId: ${it.message}")
         }.getOrNull()?.also { rows[trackId] = it }
+    }
+
+    /** URL of one track, with [trackId] passed as a proper path segment. */
+    private fun trackUrl(trackId: String, vararg extra: String): String? {
+        val builder = "$base/api/v1/tracks".toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addPathSegment(trackId)
+            ?: return null
+        for (segment in extra) builder.addPathSegment(segment)
+        return builder.build().toString()
     }
 
     /** One GET, returning the body or null. Every failure is logged, none is thrown. */

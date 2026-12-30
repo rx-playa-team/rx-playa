@@ -18,8 +18,10 @@ object JamInvite {
     fun parse(value: String?): String? {
         val text = value?.trim() ?: return null
         val prefix = "$ORIGIN/"
-        if (!text.startsWith(prefix, ignoreCase = true)) return null
-        val code = text.removePrefix(prefix).substringBefore('?').substringBefore('#')
+        if (text.length < prefix.length || !text.regionMatches(0, prefix, 0, prefix.length, ignoreCase = true)) {
+            return null
+        }
+        val code = text.substring(prefix.length).substringBefore('?').substringBefore('#')
         if (code.length != CODE_LENGTH || !code.all(Char::isLetterOrDigit)) return null
         return code.uppercase()
     }

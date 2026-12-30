@@ -82,13 +82,52 @@ object SmbConfig {
         val segments = streamUrl.removePrefix("smb://").split('/').filter { it.isNotBlank() }
         if (segments.size < 3) return null
         if (!segments[1].equals(share.trim().trim('/'), ignoreCase = true)) return null
-        val path = segments.drop(2).joinToString("/").substringBefore('?').substringBefore('#')
+        val path = decodePath(
+            segments.drop(2).joinToString("/").substringBefore('?').substringBefore('#'),
+        )
         return path.takeIf { it.isNotBlank() }
+    }
+
+    /** One URI-safe stream URL for a share path. Escapes only what would split it. */
+    fun streamUrl(host: String, share: String, path: String): String =
+        "smb://${normalizeHost(host)}/${share.trim().trim('/')}/${encodePath(path.trim('/'))}"
+
+    /** Escapes characters that a URI parser treats as delimiters. */
+    private fun encodePath(path: String): String = buildString(path.length) {
+        for (char in path) {
+            when (char) {
+                '%' -> append("%25")
+                '?' -> append("%3F")
+                '#' -> append("%23")
+                else -> append(char)
+            }
+        }
+    }
+
+    private fun decodePath(path: String): String {
+        if ('%' !in path) return path
+        val out = java.io.ByteArrayOutputStream(path.length)
+        var index = 0
+        while (index < path.length) {
+            val char = path[index]
+            if (char == '%' && index + 2 < path.length) {
+                val high = Character.digit(path[index + 1], 16)
+                val low = Character.digit(path[index + 2], 16)
+                if (high >= 0 && low >= 0) {
+                    out.write((high shl 4) or low)
+                    index += 3
+                    continue
+                }
+            }
+            out.write(char.toString().toByteArray(Charsets.UTF_8))
+            index++
+        }
+        return out.toString("UTF-8")
     }
 
     fun songFor(host: String, share: String, path: String, albumName: String? = null): Song {
         val fileName = path.substringAfterLast('/').substringAfterLast('\\')
-        val streamUrl = "smb://${normalizeHost(host)}/${share.trim().trim('/')}/${path.trim('/')}"
+        val streamUrl = streamUrl(host, share, path)
         return com.rentalx.playa.data.remote.RemoteSong.build(
             videoId = idFor(host, share, path),
             streamUrl = streamUrl,

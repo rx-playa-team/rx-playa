@@ -35,13 +35,15 @@ struct Format {
 // remainder so the long-run count is exact.
 class PacketClock {
     double nominal;
+    double maxFrames;
     double feedbackFrames = 0;
     bool hasFeedback = false;
     double remainder = 0;
 
 public:
     PacketClock(uint32_t rate, uint32_t intervalUs)
-        : nominal(static_cast<double>(rate) * intervalUs / 1000000.0) {}
+        : nominal(static_cast<double>(rate) * intervalUs / 1000000.0),
+          maxFrames(std::ceil(nominal)) {}
 
     // 10.14 (full speed, 3 bytes) or 16.16 (high speed, 4 bytes) frames per
     // (micro)frame. A value more than 2% from nominal is ignored: a broken
@@ -59,7 +61,8 @@ public:
             return false;
         }
         frames = frames * intervalUs / (highSpeed ? 125.0 : 1000.0);
-        if (!std::isfinite(frames) || std::fabs(frames - nominal) > nominal * 0.02) return false;
+        if (!std::isfinite(frames) || std::fabs(frames - nominal) > nominal * 0.02 ||
+            frames > maxFrames) return false;
         feedbackFrames = frames;
         hasFeedback = true;
         return true;
@@ -67,8 +70,12 @@ public:
 
     size_t next() {
         remainder += hasFeedback ? feedbackFrames : nominal;
-        const auto frames = static_cast<size_t>(std::floor(remainder));
+        size_t frames = static_cast<size_t>(std::floor(remainder));
+        // The endpoint was validated for ceil(nominal) frames per packet; a
+        // feedback value a hair above an integer nominal must not round up past it.
+        if (static_cast<double>(frames) > maxFrames) frames = static_cast<size_t>(maxFrames);
         remainder -= static_cast<double>(frames);
+        if (remainder >= 1.0) remainder = std::fmod(remainder, 1.0);
         return frames;
     }
 };

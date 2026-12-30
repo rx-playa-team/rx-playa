@@ -80,6 +80,8 @@ class ScrobbleManager(
         scrobbleJob =
             scope.launch {
                 delay(scrobbleRemainingMillis)
+                scrobbleRemainingMillis = 0
+                scrobbleTimerStartedAt = 0
                 scrobbleSong(song, resolvedDurationSeconds)
                 scrobbleJob = null
             }
@@ -96,12 +98,25 @@ class ScrobbleManager(
     }
 
     private fun resumeScrobbleTimer(song: Song) {
-        if (scrobbleRemainingMillis <= 0) return
+        // A timer already running must have its elapsed time deducted, or a
+        // settings change mid-track restarts the full remaining delay.
+        if (scrobbleTimerStartedAt != 0L) {
+            val elapsed = System.currentTimeMillis() - scrobbleTimerStartedAt
+            scrobbleRemainingMillis = (scrobbleRemainingMillis - elapsed).coerceAtLeast(0)
+            scrobbleTimerStartedAt = 0L
+        }
+        if (scrobbleRemainingMillis <= 0) {
+            val durationSeconds = song.durationText?.let { parseDurationSeconds(it) } ?: 0
+            scrobbleSong(song, durationSeconds)
+            return
+        }
         scrobbleJob?.cancel()
         scrobbleTimerStartedAt = System.currentTimeMillis()
         scrobbleJob =
             scope.launch {
                 delay(scrobbleRemainingMillis)
+                scrobbleRemainingMillis = 0
+                scrobbleTimerStartedAt = 0
                 val durationSeconds = song.durationText?.let { parseDurationSeconds(it) } ?: 0
                 scrobbleSong(song, durationSeconds)
                 scrobbleJob = null

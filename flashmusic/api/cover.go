@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -15,10 +17,12 @@ import (
 var errNoCover = errors.New("api: no embedded cover")
 
 // coverPath is where the extracted picture for a track lives: one file per
-// master, named by the hash of its path so replacing the file yields a new one.
-func (s *Server) coverPath(master string) string {
-	sum := sha256.Sum256([]byte(master))
-	return filepath.Join(s.ArtDir, hex.EncodeToString(sum[:8])+".jpg")
+// master version, named by the hash of its path, size and mtime so replacing
+// or re-tagging the file yields a new cached picture.
+func (s *Server) coverPath(master string, fi os.FileInfo) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|%d|%d", master, fi.Size(), fi.ModTime().UnixNano())
+	return filepath.Join(s.ArtDir, hex.EncodeToString(h.Sum(nil)[:8])+".jpg")
 }
 
 // cover returns the cached picture for master, extracting it on first use.
@@ -30,7 +34,11 @@ func (s *Server) cover(ctx context.Context, master string) (string, error) {
 	if s.ArtDir == "" {
 		return "", errNoCover
 	}
-	dst := s.coverPath(master)
+	masterInfo, err := os.Stat(master)
+	if err != nil {
+		return "", err
+	}
+	dst := s.coverPath(master, masterInfo)
 	if fi, err := os.Stat(dst); err == nil && fi.Size() > 0 {
 		return dst, nil
 	}
@@ -51,17 +59,24 @@ func (s *Server) cover(ctx context.Context, master string) (string, error) {
 		"-f", "image2", "-c:v", "mjpeg", "-q:v", "4", tmp}
 	if out, err := exec.CommandContext(ctx, "ffmpeg", cfg...).CombinedOutput(); err != nil {
 		_ = os.Remove(tmp)
-		// A file with no picture stream is ffmpeg's most ordinary refusal here.
-		if len(out) == 0 {
+		msg := strings.TrimSpace(string(out))
+		// A file with no picture stream is ffmpeg's most ordinary refusal here;
+		// any other failure (missing binary, corrupt master, timeout) must keep
+		// its error so the handler answers 500 rather than claiming no cover.
+		if msg == "" || strings.Contains(msg, "does not contain any stream") ||
+			strings.Contains(msg, "matches no streams") {
 			return "", errNoCover
 		}
-		return "", errNoCover
+		return "", fmt.Errorf("ffmpeg cover %s: %w: %s", master, err, msg)
 	}
 	if fi, err := os.Stat(tmp); err != nil || fi.Size() == 0 {
 		_ = os.Remove(tmp)
 		return "", errNoCover
 	}
-	_ = os.Chmod(tmp, 0o644)
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return "", err

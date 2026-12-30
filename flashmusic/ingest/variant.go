@@ -194,22 +194,25 @@ func linkVariants(ctx context.Context, st *store.Store, items []pendingVariant,
 			Reverb:           it.match.Reverb,
 			Verified:         verified,
 		}
-		if verified {
-			redundant = append(redundant, p.Path)
-		} else {
+		if !verified {
 			// Not derivable: the file stays and is referenced by the variant.
 			// Its speed is already baked into the audio, so it plays at 1x;
 			// recording the measured rate here would slow it down twice.
 			v.Path = p.Path
 			v.Rate = 1
-			kept++
 		}
 		if err := st.PutVariant(ctx, v); err != nil {
 			log("вариант %s: %v", p.Path, err)
+			// The variant was not linked; keep the file as a track instead of
+			// marking it redundant and deleting it.
+			leftover = append(leftover, p)
 			continue
 		}
 		if verified {
 			linked++
+			redundant = append(redundant, p.Path)
+		} else {
+			kept++
 		}
 	}
 	return linked, kept, redundant, leftover

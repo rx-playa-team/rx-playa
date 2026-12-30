@@ -67,11 +67,13 @@ object YouTubeMusicPlaylistImport {
             val next = YtMusicRepository.moreSongs(token).getOrNull() ?: break
             val added = next.songs.count { songs.putIfAbsent(it.videoId, it) == null }
             if (added > 0) onProgress(songs.size)
-            token = next.continuation
+            val nextToken = next.continuation
+            if (nextToken == token) break
+            token = nextToken
             pages++
             // A page that adds nothing and hands back the same token would loop
-            // forever; the count check above is the cheap stop for that.
-            if (added == 0 && next.continuation == null) break
+            // forever; the equality guard above is the cheap stop for that.
+            if (added == 0 && token == null) break
         }
         if (songs.isEmpty()) error("empty playlist")
         val title = first.header?.title?.takeIf { it.isNotBlank() } ?: "YouTube Music"

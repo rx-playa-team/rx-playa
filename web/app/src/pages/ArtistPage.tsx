@@ -58,7 +58,7 @@ function ArtistName({ name, apple }: { name: string; apple: AppleArtistArt | nul
  * colour behind the whole page, and its colour on the Play button.
  */
 export default function ArtistPage() {
-  const id = decodeURIComponent(useParams().id ?? '');
+  const id = useParams().id ?? '';
   const { missing } = useYouTubeReady();
   const artist = useArtist(id);
   const apple = useAppleArtistArt(artist.data?.name);

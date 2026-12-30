@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSpec
 import com.rentalx.playa.data.NerdStats
 import com.rentalx.playa.data.smb.SmbClient
 import com.rentalx.playa.data.smb.SmbConfig
+import com.rentalx.playa.data.smb.SmbConnection
 import java.io.IOException
 
 /**
@@ -31,7 +32,10 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
 
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
-        require(uri.scheme == SmbConfig.SCHEME) { "SmbDataSource cannot open ${uri.scheme}" }
+        if (uri.scheme != SmbConfig.SCHEME) {
+            throw IOException("SmbDataSource cannot open ${uri.scheme}")
+        }
+        if (file != null) close()
         val path = displayPath(uri.toString()) ?: throw IOException("Not an SMB track: $uri")
         try {
             val handle = SmbClient.openFile(path)
@@ -45,8 +49,10 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
             file = handle
             openedUri = uri
         } catch (e: IOException) {
+            SmbConnection.invalidate()
             throw e
         } catch (e: Exception) {
+            SmbConnection.invalidate()
             throw IOException("Could not open SMB file: ${e.message}", e)
         }
         transferStarted(dataSpec)
@@ -63,8 +69,10 @@ class SmbDataSource : BaseDataSource(/* isNetwork = */ true) {
             // One call, absolute offset — the handle holds no position of its own.
             handle.read(buffer, position, offset, capped)
         } catch (e: IOException) {
+            SmbConnection.invalidate()
             throw e
         } catch (e: Exception) {
+            SmbConnection.invalidate()
             throw IOException("SMB read failed: ${e.message}", e)
         }
         if (read <= 0) return -1

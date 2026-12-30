@@ -146,7 +146,7 @@ class LoopMixSession private constructor(
             val beats = clock.beats
 
             fun samplesOf(region: LoopRegion, trackSeconds: Double) = (trackSeconds - region.start) * sr
-
+            try {
             // Outgoing: its loop, knot by knot, looping forever (it stops at the release).
             val outKnotFrames = DoubleArray(beats + 1) { clock.beatTimes[it] * sr }
             val outKnotPositions = DoubleArray(beats + 1) { samplesOf(outRegion, clock.outPositionAt(it)) }
@@ -224,6 +224,11 @@ class LoopMixSession private constructor(
             // The incoming deck hands over to its own player at the same track position.
             renderer.setFadeOut(LoopMixRenderer.IN, clock.elementTrackTime)
             return LoopMixSession(plan, clock, outId, inId, renderer, sampleRate).also { it.planIncomingStart() }
+            } catch (error: Throwable) {
+                renderer.close()
+                Log.w(TAG, "loop mix setup failed", error)
+                return null
+            }
         }
 
         /** Within this, a handover is heard as one sound; past it, the correction runs again. */

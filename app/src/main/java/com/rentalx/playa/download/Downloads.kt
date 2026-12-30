@@ -1188,24 +1188,6 @@ object Downloads {
         val metadataScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         try {
             coroutineScope {
-                // Started before the transfer rather than after it, so four lyric
-                // services are being raced while the bytes are already moving. Done
-                // after the commit instead, every download would pay the slowest of
-                // them in dead time — and it is a *suspending* wait, so it would sit
-                // in the one stretch of this function that has no way back: past the
-                // commit, [pending] is null and a cancellation there would abandon a
-                // finished file that nothing has recorded yet. Awaited below while
-                // there is still a pending destination to abort.
-                //
-                // [LyricsTag.forTrack] is contracted not to throw for anything but
-                // cancellation, and that contract is load-bearing here.
-                // HLS has no tag container, but its private offline package has
-                // sidecars for exactly the same lyrics and full-resolution cover.
-                if (route.taggable && (route.offlineHls != null || MediaTagger.carriesTags(route.extension))) {
-                    lyrics = launchMetadata(metadataScope) { LyricsTag.forTrack(track) }
-                    artwork = launchMetadata(metadataScope) { MediaTagger.artworkFor(context, track) }
-                }
-
                 val name = DownloadStore.fileNameFor(track, route.extension)
                 val alreadyThere = DownloadStore.existing(context, name)
                 if (alreadyThere != null) {
@@ -1214,6 +1196,21 @@ object Downloads {
                     DownloadSession.done(id)
                     clear(id)
                     return@coroutineScope
+                }
+
+                // Started before the transfer rather than after it, so four lyric
+                // services are being raced while the bytes are already moving — but
+                // only past the adopt check above: an already-present file needs
+                // neither lyrics nor artwork, and starting them earlier left them
+                // racing for a file that never gets written.
+                //
+                // [LyricsTag.forTrack] is contracted not to throw for anything but
+                // cancellation, and that contract is load-bearing here.
+                // HLS has no tag container, but its private offline package has
+                // sidecars for exactly the same lyrics and full-resolution cover.
+                if (route.taggable && (route.offlineHls != null || MediaTagger.carriesTags(route.extension))) {
+                    lyrics = launchMetadata(metadataScope) { LyricsTag.forTrack(track) }
+                    artwork = launchMetadata(metadataScope) { MediaTagger.artworkFor(context, track) }
                 }
 
                 val manifest = route.offlineHls

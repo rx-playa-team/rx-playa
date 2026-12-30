@@ -95,9 +95,12 @@ internal object PaletteQuantizer {
                     break
                 }
             }
-            return queue.mapNotNull { vbox ->
-                vbox.averageColor().takeUnless { shouldIgnoreColor(it.rgb) }
+            val out = ArrayList<Swatch>(queue.size)
+            while (queue.isNotEmpty()) {
+                val vbox = queue.poll() ?: break
+                vbox.averageColor().takeUnless { shouldIgnoreColor(it.rgb) }?.let(out::add)
             }
+            return out
         }
 
         private inner class Vbox(private val lowerIndex: Int, private var upperIndex: Int) {

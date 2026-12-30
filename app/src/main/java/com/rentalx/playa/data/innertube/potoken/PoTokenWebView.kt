@@ -286,6 +286,7 @@ class PoTokenWebView private constructor(
             suspendCancellableCoroutine { cont ->
                 TrackLog.d(TAG, "PO-token generation requested")
                 addPoTokenEmitter(requestKey, cont)
+                cont.invokeOnCancellation { popPoTokenContinuation(requestKey) }
                 // The IIFE keeps requestKey/u8Identifier lexically captured per call: bare globals
                 // here would let a concurrent call reassign them before this call's promise
                 // resolves, delivering this token to the other call's continuation.

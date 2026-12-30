@@ -162,6 +162,14 @@ fun FloatingBottomBar(
         nothing -> androidx.compose.animation.core.tween<Float>(180)
         else -> GlassSpring
     }
+    val tintSpec = when {
+        reduceAnimation -> snap<androidx.compose.ui.graphics.Color>()
+        nothing -> androidx.compose.animation.core.tween<androidx.compose.ui.graphics.Color>(180)
+        else -> androidx.compose.animation.core.spring<androidx.compose.ui.graphics.Color>(
+            dampingRatio = 0.78f,
+            stiffness = 420f,
+        )
+    }
 
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val haptics = rememberHaptics()
@@ -338,6 +346,7 @@ fun FloatingBottomBar(
                     tab = tab,
                     selected = index == selectedIndex,
                     glassSpec = glassSpec,
+                    tintSpec = tintSpec,
                     selectedTint = adaptiveTint,
                     unselectedTint = if (nothing) {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -358,6 +367,7 @@ private fun BottomBarItem(
     tab: BottomTab,
     selected: Boolean,
     glassSpec: androidx.compose.animation.core.AnimationSpec<Float>,
+    tintSpec: androidx.compose.animation.core.AnimationSpec<androidx.compose.ui.graphics.Color>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     /** Overrides the theme's primary/onSurfaceVariant tint — see the glass branch above. */
@@ -385,7 +395,7 @@ private fun BottomBarItem(
         } else {
             unselectedTint ?: MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = androidx.compose.animation.core.tween(200),
+        animationSpec = tintSpec,
         label = "tabTint",
     )
 

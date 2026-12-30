@@ -1,7 +1,9 @@
 package com.rentalx.playa.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rentalx.playa.R
 import com.rentalx.playa.data.model.Song
 import com.rentalx.playa.data.settings.AppSettings
@@ -25,14 +27,16 @@ fun AddonBlockedAlert(hazeState: HazeState, song: Song, onDismiss: () -> Unit) {
     val addon = SourceRegistry.parseTrackKey(song.videoId)
         ?.let { (configId, _) -> SourceRegistry.config(configId)?.displayName }
         ?: stringResource(R.string.search_source_addons)
-    val metered = AppSettings.meteredConnection.value == true
-    val chosen = if (metered) AppSettings.audioQualityCellular.value else AppSettings.audioQualityWifi.value
+    val metered by AppSettings.meteredConnection.collectAsStateWithLifecycle()
+    val cellular by AppSettings.audioQualityCellular.collectAsStateWithLifecycle()
+    val wifi by AppSettings.audioQualityWifi.collectAsStateWithLifecycle()
+    val chosen = if (metered == true) cellular else wifi
     val message = if (chosen == AudioQuality.LOSSLESS) {
         stringResource(R.string.addon_blocked_watch, addon)
     } else {
         stringResource(
             R.string.addon_blocked_quality,
-            stringResource(if (metered) R.string.mobile_data else R.string.wifi),
+            stringResource(if (metered == true) R.string.mobile_data else R.string.wifi),
             stringResource(chosen.labelRes),
             addon,
         )

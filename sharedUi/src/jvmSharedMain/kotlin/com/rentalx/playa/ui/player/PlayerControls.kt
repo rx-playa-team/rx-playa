@@ -79,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -263,14 +264,15 @@ internal fun PlayerScrubber(
  */
 @Composable
 private fun ScrubberTimestamps(shown: () -> Float, durationMs: Long) {
-    val elapsedSeconds by remember(shown, durationMs) {
+    val currentShown by rememberUpdatedState(shown)
+    val elapsedSeconds by remember(durationMs) {
         androidx.compose.runtime.derivedStateOf {
-            ((shown().coerceIn(0f, 1f)) * durationMs).toLong().coerceAtLeast(0L) / 1000L
+            ((currentShown().coerceIn(0f, 1f)) * durationMs).toLong().coerceAtLeast(0L) / 1000L
         }
     }
-    val remainingSeconds by remember(shown, durationMs) {
+    val remainingSeconds by remember(durationMs) {
         androidx.compose.runtime.derivedStateOf {
-            (durationMs - (shown().coerceIn(0f, 1f) * durationMs).toLong()).coerceAtLeast(0L) / 1000L
+            (durationMs - (currentShown().coerceIn(0f, 1f) * durationMs).toLong()).coerceAtLeast(0L) / 1000L
         }
     }
     Row(

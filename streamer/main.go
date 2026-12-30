@@ -10,6 +10,8 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -150,8 +152,10 @@ type server struct {
 func (s *server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.token != "" && r.URL.Path != "/healthz" {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if got != s.token {
+			auth := r.Header.Get("Authorization")
+			const prefix = "Bearer "
+			if !strings.HasPrefix(auth, prefix) ||
+				subtle.ConstantTimeCompare([]byte(auth[len(prefix):]), []byte(s.token)) != 1 {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -186,8 +190,14 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if st, err := d.Info(); err == nil {
-			fmt.Fprintf(w, "{\"path\":%q,\"bytes\":%d}\n", filepath.ToSlash(rel), st.Size())
-			n++
+			line, err := json.Marshal(map[string]any{
+				"path":  filepath.ToSlash(rel),
+				"bytes": st.Size(),
+			})
+			if err == nil {
+				_, _ = w.Write(append(line, '\n'))
+				n++
+			}
 		}
 		return nil
 	})
@@ -232,8 +242,26 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 
 	// With a cache configured a track is encoded once and served as a file
 	// from then on: Range works, seeking is free, and the encoder is touched
-	// only for a track nobody has played yet.
-	if s.opus != nil {
+	// only for a track nobody has played yet. A non-zero ?t seek cannot be
+	// expressed as a plain cached file, so it takes the live-encode path below.
+	var start uint64
+	var in transcode.Info
+	if v := r.URL.Query().Get("t"); v != "" {
+		probe, err := transcode.Probe(full)
+		if err != nil {
+			http.Error(w, "not a FLAC stream", http.StatusUnsupportedMediaType)
+			return
+		}
+		in = probe
+		sec, err := strconv.ParseFloat(v, 64)
+		if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 ||
+			(in.SampleRate > 0 && sec >= float64(math.MaxUint64)/float64(in.SampleRate)) {
+			http.Error(w, "bad t", http.StatusBadRequest)
+			return
+		}
+		start = uint64(sec * float64(in.SampleRate))
+	}
+	if s.opus != nil && start == 0 {
 		dst, err := s.opus.Ensure(r.Context(), rel, full)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
@@ -248,21 +276,12 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	in, err := transcode.Probe(full)
-	if err != nil {
-		http.Error(w, "not a FLAC stream", http.StatusUnsupportedMediaType)
-		return
-	}
-
-	var start uint64
-	if v := r.URL.Query().Get("t"); v != "" {
-		sec, err := strconv.ParseFloat(v, 64)
-		if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 ||
-			(in.SampleRate > 0 && sec >= float64(math.MaxUint64)/float64(in.SampleRate)) {
-			http.Error(w, "bad t", http.StatusBadRequest)
+	if in.SampleRate == 0 {
+		in, err = transcode.Probe(full)
+		if err != nil {
+			http.Error(w, "not a FLAC stream", http.StatusUnsupportedMediaType)
 			return
 		}
-		start = uint64(sec * float64(in.SampleRate))
 	}
 
 	// Take a slot or give up quickly: a hundred queued listeners waiting on

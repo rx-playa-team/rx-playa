@@ -1066,15 +1066,25 @@ object SourceResolver {
         val running: MutableList<Deferred<Pair<MusicSource, SourceStream?>>> = sources
             .map { source ->
                 async {
-                    source to matchAndStream(
-                        source,
-                        target,
-                        request,
-                        waitForAll,
-                        strictLength,
-                        requireSharedArtist,
-                        driftSec,
-                    )?.let { refine(source, it) }
+                    try {
+                        source to matchAndStream(
+                            source,
+                            target,
+                            request,
+                            waitForAll,
+                            strictLength,
+                            requireSharedArtist,
+                            driftSec,
+                        )?.let { refine(source, it) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        TrackLog.w(
+                            TAG,
+                            "${source.displayName} lookup failed for '${target.title}': ${error.message}",
+                        )
+                        source to null
+                    }
                 }
             }
             .toMutableList()

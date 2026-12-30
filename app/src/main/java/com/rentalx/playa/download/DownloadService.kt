@@ -42,6 +42,7 @@ class DownloadService : Service() {
 
     private var drain: Job? = null
     private var notifier: Job? = null
+    private var lastStartId = 0
 
     /** What the notification is currently about. */
     @Volatile
@@ -60,6 +61,7 @@ class DownloadService : Service() {
         // with startForegroundService and never promoted takes the app down
         // with it.
         promote()
+        lastStartId = startId
 
         if (intent?.action == ACTION_CANCEL_ALL) {
             Downloads.active.value.keys.toList().forEach(Downloads::cancel)
@@ -68,18 +70,31 @@ class DownloadService : Service() {
         }
 
         if (drain == null) {
-            drain = scope.launch {
-                drainQueue()
-                // Not shutdown(stopWork = true): this is the drain coroutine,
-                // and cancelling its own job here would be cancelling itself.
-                shutdown(stopWork = false)
-            }
-            notifier = scope.launch { reflectProgress() }
+            startDrain(startId)
         }
         // Not sticky: a queue is a list of things asked for in a session, and
         // reviving the service without one would put up a notification about
         // nothing.
         return START_NOT_STICKY
+    }
+
+    private fun startDrain(startId: Int) {
+        drain = scope.launch {
+            drainQueue()
+            // A new start request may have arrived after the queue looked empty
+            // but before stopSelf(); do not drop it — drain what it queued.
+            if (lastStartId != startId) {
+                drain = null
+                notifier?.cancel()
+                notifier = null
+                startDrain(lastStartId)
+                return@launch
+            }
+            // Not shutdown(stopWork = true): this is the drain coroutine,
+            // and cancelling its own job here would be cancelling itself.
+            shutdown(stopWork = false)
+        }
+        notifier = scope.launch { reflectProgress() }
     }
 
     /**
@@ -154,7 +169,8 @@ class DownloadService : Service() {
         drain = null
         notifier = null
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Only stop if no newer start request superseded this one.
+        stopSelf(lastStartId)
     }
 
     override fun onDestroy() {

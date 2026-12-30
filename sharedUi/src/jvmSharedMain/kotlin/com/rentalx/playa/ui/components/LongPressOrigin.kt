@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toSize
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 /**
@@ -155,7 +156,7 @@ fun Modifier.longPressMenuClickable(
             layer.record(size = IntSize(width, size.height.roundToInt())) {
                 translate(left = -trimLeft) { this@drawWithContent.drawContent() }
             }
-            scope.launch {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     item.image = layer.toImageBitmap()
                 } finally {

@@ -45,6 +45,7 @@ Java_com_rentalx_playa_playback_smart_MelSpectrogram_nativeResample(
     jfloatArray samples,
     jdouble input_rate,
     jdouble output_rate) {
+  try {
   if (samples == nullptr) {
     return env->NewFloatArray(0);
   }
@@ -66,6 +67,9 @@ Java_com_rentalx_playa_playback_smart_MelSpectrogram_nativeResample(
     env->SetFloatArrayRegion(result, 0, produced, resampled.data());
   }
   return result;
+  } catch (...) {
+    return env->NewFloatArray(0);
+  }
 }
 
 // Returns the flattened [frames][kBeatSpectrogramMels] spectrogram, or an
@@ -78,6 +82,7 @@ Java_com_rentalx_playa_playback_smart_MelSpectrogram_nativeCompute(
     jclass /* clazz */,
     jfloatArray samples,
     jdouble sample_rate) {
+  try {
   if (samples == nullptr) {
     return env->NewFloatArray(0);
   }
@@ -99,6 +104,9 @@ Java_com_rentalx_playa_playback_smart_MelSpectrogram_nativeCompute(
     env->SetFloatArrayRegion(result, 0, produced, spectrogram.values.data());
   }
   return result;
+  } catch (...) {
+    return env->NewFloatArray(0);
+  }
 }
 
 // The mel band count is part of the model contract rather than a choice, so

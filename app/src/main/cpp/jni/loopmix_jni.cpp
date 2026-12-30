@@ -75,6 +75,7 @@ Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetDeck(
     jdouble regionStart, jlong loopStart, jlong loopEnd, jdouble releaseAt,
     jdoubleArray knotFrames, jdoubleArray knotPositions, jboolean runOn, jdouble stopAt,
     jdouble preroll, jfloat level) {
+  try {
   auto renderer = Lookup(handle);
   Deck* deck = DeckOf(renderer, index);
   if (deck == nullptr || left == nullptr || right == nullptr ||
@@ -103,12 +104,15 @@ Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetDeck(
   deck->stopAt = stopAt;
   deck->preroll = preroll;
   deck->level = level;
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetEnvelope(
     JNIEnv* env, jclass, jlong handle, jint index, jint kind, jdoubleArray times, jfloatArray values,
     jboolean exponential) {
+  try {
   auto renderer = Lookup(handle);
   Deck* deck = DeckOf(renderer, index);
   if (deck == nullptr || times == nullptr || values == nullptr) return;
@@ -122,22 +126,27 @@ Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetEnvelope(
     env->GetFloatArrayRegion(values, 0, points, envelope->values.data());
   }
   envelope->exponential = exponential;
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativePrepare(JNIEnv*, jclass, jlong handle) {
-  if (auto renderer = Lookup(handle)) renderer->prepare();
+  try { if (auto renderer = Lookup(handle)) renderer->prepare(); } catch (...) {}
 }
 
 JNIEXPORT jlong JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeFirstFrame(JNIEnv*, jclass, jlong handle) {
+  try {
   auto renderer = Lookup(handle);
   return renderer ? renderer->firstFrame() : 0;
+  } catch (...) { return 0; }
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeRender(
     JNIEnv* env, jclass, jlong handle, jlong frame, jfloatArray interleaved, jint offsetFrames, jint frames) {
+  try {
   if (handle == 0 || interleaved == nullptr || offsetFrames < 0 || frames <= 0) return;
   const jsize totalSamples = env->GetArrayLength(interleaved);
   const int64_t requiredSamples = 2LL * (static_cast<int64_t>(offsetFrames) + static_cast<int64_t>(frames));
@@ -157,23 +166,30 @@ Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeRender(
   renderer->render(frame, target, frames);
   env->SetFloatArrayRegion(interleaved, static_cast<jsize>(2LL * offsetFrames),
                            static_cast<jsize>(sampleCount), target);
+  } catch (...) {
+  }
 }
 
 JNIEXPORT void JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeSetFadeOut(JNIEnv*, jclass, jlong handle, jint index,
                                                                         jdouble trackSeconds) {
+  try {
   auto renderer = Lookup(handle);
   Deck* deck = DeckOf(renderer, index);
   if (deck == nullptr) return;
   deck->fadeOutAt.store(trackSeconds < 0 ? -1.0
                                          : deck->releasedPositionOf(trackSeconds, renderer->sampleRate()));
+  } catch (...) {
+  }
 }
 
 JNIEXPORT jdouble JNICALL
 Java_com_rentalx_playa_playback_loopmix_LoopMixRenderer_nativeHeard(JNIEnv*, jclass, jlong handle, jint index) {
+  try {
   auto renderer = Lookup(handle);
   Deck* deck = DeckOf(renderer, index);
   return deck != nullptr ? deck->heard.load() : 0.0;
+  } catch (...) { return 0.0; }
 }
 
 }  // extern "C"

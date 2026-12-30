@@ -54,7 +54,7 @@ fun LyricsSidePanel(
         onSeek(adjustedLyricsSeekTarget(lineTimeMs, lyricsOffsetMs))
     }
     val lyricsLoadingLines = stringArrayResource(Res.array.lyrics_loading_lines)
-    val lyricsLoadingText = remember(song.videoId, lyricsLoadingLines) {
+    val lyricsLoadingText = remember(song.videoId) {
         lyricsLoadingLines.randomOrNull().orEmpty()
     }
     val lyricsTranslation = rememberLyricsTranslation(

@@ -51,11 +51,18 @@ object PartyPersonalQueueStash {
             }
             return false
         }
-        val songs = (0 until player.mediaItemCount).mapNotNull { idx ->
-            player.getMediaItemAt(idx).toSong().takeUnless { it.isDeviceFile() }
+        val kept = (0 until player.mediaItemCount).mapNotNull { idx ->
+            player.getMediaItemAt(idx).toSong()
+                .takeUnless { it.isDeviceFile() }
+                ?.let { idx to it }
         }
-        if (songs.isEmpty()) return false
-        val safeIndex = player.currentMediaItemIndex.coerceIn(0, songs.size - 1)
+        if (kept.isEmpty()) return false
+        val currentIndex = player.currentMediaItemIndex
+        // The position is into the filtered list: count kept items before the
+        // original current item so removing device files does not shift the
+        // restored track to a different song.
+        val safeIndex = kept.count { it.first < currentIndex }.coerceIn(0, kept.size - 1)
+        val songs = kept.map { it.second }
         stash(
             songs = songs,
             index = safeIndex,

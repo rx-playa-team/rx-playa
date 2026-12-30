@@ -145,6 +145,16 @@ OnsetEnvelopes OnsetEnvelope(
   );
   if (maximum_samples < frame_size) return result;
 
+  // Fail closed on silence and on noise at float epsilon: peak normalization
+  // otherwise turns +/-1e-5 noise into a confident tempo. This is about -80 dBFS
+  // RMS, well below anything audible or usable for beat tracking.
+  double energy = 0;
+  for (size_t index = 0; index < maximum_samples; ++index) {
+    energy += samples[index] * samples[index];
+  }
+  const double rms = std::sqrt(energy / static_cast<double>(maximum_samples));
+  if (!(rms >= 1e-4)) return result;
+
   const size_t frame_count = 1 + (maximum_samples - frame_size) / hop_size;
   // Bins from DC up to kLowBandHz. At the normal 11,025 Hz rate with a
   // 512-sample frame each bin spans 21.5 Hz, so this is bins 1 through 7.
@@ -429,21 +439,23 @@ TempoResult AnalyzeTempo(
             best_offset = frame;
           }
         }
+        const int found_frame = static_cast<int>(best_offset);
         // Only a real onset may steer the loop. On a passage with no percussion
         // the envelope is flat noise, and following it would be worse than
         // coasting on the interval the loop has already learned.
         if (best_value > 0.15) {
-          const auto index = static_cast<size_t>(best_offset);
-          if (index > 0 && index + 1 < envelope.size()) {
+          double refined_offset = best_offset;
+          if (found_frame > 0 && found_frame + 1 < static_cast<int>(envelope.size())) {
+            const auto index = static_cast<size_t>(found_frame);
             const double left = envelope[index - 1];
             const double center = envelope[index];
             const double right = envelope[index + 1];
             const double denominator = left - 2.0 * center + right;
             if (std::abs(denominator) > 1e-9) {
-              best_offset += Clamp(0.5 * (left - right) / denominator, -0.5, 0.5);
+              refined_offset += Clamp(0.5 * (left - right) / denominator, -0.5, 0.5);
             }
           }
-          const double error = best_offset - predicted;
+          const double error = refined_offset - predicted;
           position = predicted + kPhaseGain * error;
           interval = Clamp(
             interval + kIntervalGain * error,

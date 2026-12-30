@@ -91,10 +91,18 @@ internal class SharedCalls<T>(
                 Pending(scope.async { produce() }, now()).also { entries[key] = it }
             }
         }
-        return entry.work.await().also { result ->
-            // By identity, so a retry that has already replaced this entry is
-            // not thrown away along with the failure it replaced.
-            if (result.isFailure) entries.remove(key, entry)
+        return try {
+            entry.work.await().also { result ->
+                // By identity, so a retry that has already replaced this entry is
+                // not thrown away along with the failure it replaced.
+                if (result.isFailure) entries.remove(key, entry)
+            }
+        } catch (error: Throwable) {
+            // A thrown produce() (not a returned Result.failure) must not be kept
+            // for the TTL; a caller cancelled while joining must not evict the
+            // still-running work either.
+            if (entry.work.isCompleted) entries.remove(key, entry)
+            throw error
         }
     }
 

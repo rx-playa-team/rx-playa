@@ -21,6 +21,7 @@ import com.rentalx.playa.playback.audio.PcmEncoding
 import com.rentalx.playa.playback.audio.TransportType
 import com.rentalx.playa.playback.audio.bluetooth.BluetoothTelemetry
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Live facts about the Android output route and negotiated audio pipeline,
@@ -275,7 +276,8 @@ object AudioOutputStatus {
                 Pair(FallbackReason.NONE, null)
         }
 
-        val baseSnapshot = current.value.copy(
+        current.update { snapshot ->
+        val baseSnapshot = snapshot.copy(
             requestedPcmMode = requestedPcmMode,
             deviceName = device?.productName?.toString()?.ifBlank { null } ?: "System default",
             activeDeviceId = device?.id,
@@ -296,11 +298,13 @@ object AudioOutputStatus {
             directPlaybackDetail = directSupport?.description,
             bluetoothTelemetry = bluetoothTelemetry,
         )
-        current.value = evaluateActualPath(baseSnapshot)
+        evaluateActualPath(baseSnapshot)
+        }
     }
 
     fun publishNegotiation(result: OutputNegotiationResult) {
-        val baseSnapshot = current.value.copy(
+        current.update { snapshot ->
+        val baseSnapshot = snapshot.copy(
             negotiationResult = result,
             routeKind = result.route.kind,
             requestedTransportType = result.output.transport,
@@ -309,19 +313,19 @@ object AudioOutputStatus {
             directPlaybackSelected = result.output.isDirect,
             directPlaybackDetail = result.route.directSupport.description,
             directSupport = result.route.directSupport,
-            deviceName = if (result.route.deviceName.isNotBlank()) result.route.deviceName else current.value.deviceName,
+            deviceName = if (result.route.deviceName.isNotBlank()) result.route.deviceName else snapshot.deviceName,
             isUsb = result.route.kind == AudioRouting.Kind.USB,
             sampleRatesHz = if (result.route.advertisedSampleRates.isNotEmpty()) {
                 result.route.advertisedSampleRates.toIntArray()
             } else {
-                current.value.sampleRatesHz
+                snapshot.sampleRatesHz
             },
             encodings = if (result.route.advertisedEncodings.isNotEmpty()) {
                 result.route.advertisedEncodings.toIntArray()
             } else {
-                current.value.encodings
+                snapshot.encodings
             },
-            bluetoothProfile = if (result.route.kind == AudioRouting.Kind.BLUETOOTH) current.value.bluetoothProfile else null,
+            bluetoothProfile = if (result.route.kind == AudioRouting.Kind.BLUETOOTH) snapshot.bluetoothProfile else null,
             bluetoothTelemetry = if (result.route.kind == AudioRouting.Kind.BLUETOOTH) result.route.bluetoothTelemetry else null,
             fallbackReason = result.output.fallbackReason,
             fallbackDetail = result.output.fallbackDetail,
@@ -335,7 +339,8 @@ object AudioOutputStatus {
             // the constants here overwrote the measurement within milliseconds
             // and left both rows reading "Float32" forever.
         )
-        current.value = evaluateActualPath(baseSnapshot)
+        evaluateActualPath(baseSnapshot)
+        }
     }
 
     /**
@@ -343,18 +348,20 @@ object AudioOutputStatus {
      * decoder name, encoding, loudness metrics, and exactness flags do not linger across track boundaries.
      */
     fun onTrackTransition() {
-        current.value = current.value.copy(
-            decoderName = null,
-            decoderOutputEncoding = null,
-            outputExact = false,
-            outputExactDetail = null,
-            loudnessGainDb = null,
-            loudnessLufs = null,
-        )
+        current.update { snapshot ->
+            snapshot.copy(
+                decoderName = null,
+                decoderOutputEncoding = null,
+                outputExact = false,
+                outputExactDetail = null,
+                loudnessGainDb = null,
+                loudnessLufs = null,
+            )
+        }
     }
 
     fun publishDecoder(decoderName: String?) {
-        current.value = current.value.copy(decoderName = decoderName)
+        current.update { it.copy(decoderName = decoderName) }
     }
 
     fun publishDsp(
@@ -362,11 +369,13 @@ object AudioOutputStatus {
         dspFormat: String = "Float32",
         dspAvailable: Boolean = true,
     ) {
-        current.value = current.value.copy(
-            decoderOutputEncoding = decoderOutputEncoding,
-            dspFormat = dspFormat,
-            dspAvailable = dspAvailable,
-        )
+        current.update {
+            it.copy(
+                decoderOutputEncoding = decoderOutputEncoding,
+                dspFormat = dspFormat,
+                dspAvailable = dspAvailable,
+            )
+        }
     }
 
     /**
@@ -375,10 +384,7 @@ object AudioOutputStatus {
      * `PrecisionAudioSink.isAudible`.
      */
     fun publishOutputExactness(exact: Boolean, detail: String?) {
-        current.value = current.value.copy(
-            outputExact = exact,
-            outputExactDetail = detail,
-        )
+        current.update { it.copy(outputExact = exact, outputExactDetail = detail) }
     }
 
     /**
@@ -387,20 +393,24 @@ object AudioOutputStatus {
      * what the readout shows as inactive.
      */
     fun publishLoudness(gainDb: Float?, lufs: Float?) {
-        val snapshot = current.value
-        if (snapshot.loudnessGainDb == gainDb && snapshot.loudnessLufs == lufs) return
-        current.value = snapshot.copy(loudnessGainDb = gainDb, loudnessLufs = lufs)
+        current.update { snapshot ->
+            if (snapshot.loudnessGainDb == gainDb && snapshot.loudnessLufs == lufs) snapshot
+            else snapshot.copy(loudnessGainDb = gainDb, loudnessLufs = lufs)
+        }
     }
 
     fun publishAudioTrack(encoding: Int, sampleRateHz: Int, bufferSize: Int? = null) {
         val isFloat = encoding == AudioFormat.ENCODING_PCM_FLOAT
-        val baseSnapshot = current.value.copy(
-            actualEncoding = encoding,
-            actualSampleRateHz = sampleRateHz,
-            bufferSize = bufferSize ?: current.value.bufferSize,
-            floatFallback = current.value.requestedPcmMode == OutputPcmMode.FLOAT_32 && !isFloat,
-        )
-        current.value = evaluateActualPath(baseSnapshot)
+        current.update { snapshot ->
+            evaluateActualPath(
+                snapshot.copy(
+                    actualEncoding = encoding,
+                    actualSampleRateHz = sampleRateHz,
+                    bufferSize = bufferSize ?: snapshot.bufferSize,
+                    floatFallback = snapshot.requestedPcmMode == OutputPcmMode.FLOAT_32 && !isFloat,
+                ),
+            )
+        }
     }
 
     /**

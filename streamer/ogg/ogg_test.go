@@ -22,13 +22,25 @@ func TestFullLacingTable(t *testing.T) {
 			if string(b[i:i+4]) != "OggS" {
 				t.Fatalf("size %d: no page header at %d", size, i)
 			}
+			if i+27 > len(b) {
+				t.Fatalf("size %d: truncated page header at %d", size, i)
+			}
 			nseg := int(b[i+26])
-			if nseg > 255 || nseg == 0 {
-				t.Fatalf("size %d: segment count %d", size, nseg)
+			if nseg == 0 {
+				t.Fatalf("size %d: empty segment table at %d", size, i)
+			}
+			if i+27+nseg > len(b) {
+				t.Fatalf("size %d: truncated segment table at %d", size, i)
 			}
 			body := 0
 			for k := 0; k < nseg; k++ {
 				body += int(b[i+27+k])
+			}
+			if body == 0 && (b[i+5]&0x01) == 0 {
+				t.Fatalf("size %d: non-continuation page with empty body at %d", size, i)
+			}
+			if i+27+nseg+body > len(b) {
+				t.Fatalf("size %d: page body past end at %d", size, i)
 			}
 			i += 27 + nseg + body
 		}

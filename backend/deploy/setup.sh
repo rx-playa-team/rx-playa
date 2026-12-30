@@ -120,24 +120,25 @@ SYSCTL
 sysctl -q -p /etc/sysctl.d/92-playa-tcp.conf || true
 cat > /usr/local/sbin/playa-watchdog <<'WATCHDOG'
 #!/usr/bin/env bash
-# Restarts Caddy when the public health check has failed twice in a row. The 1 GB
+# Restarts the services when the health check has failed twice in a row. The 1 GB
 # VM can get wedged under a connection surge; this heals it within ~2 minutes
 # instead of waiting for a human. At most one restart per 5 minutes.
-DOMAIN="$(cat /etc/playa-domain)"
 F=/run/playa-watchdog.fails; L=/run/playa-watchdog.last
-if curl -sk -m6 -o /dev/null -f --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/healthz"; then echo 0 > $F; exit 0; fi
+# Ask the Go server directly: Caddy answers /healthz itself, so probing the
+# public address could never notice a dead or hung backend.
+if curl -s -m4 -o /dev/null -f "http://127.0.0.1:8000/healthz"; then echo 0 > $F; exit 0; fi
 n=$(( $(cat $F 2>/dev/null || echo 0) + 1 )); echo $n > $F
 [ "$n" -lt 2 ] && exit 0
 now=$(date +%s); last=$(cat $L 2>/dev/null || echo 0)
 [ $((now - last)) -lt 300 ] && exit 0
 echo $now > $L; echo 0 > $F
-logger -t playa-watchdog "health check failed twice; restarting caddy"
-systemctl restart caddy
+logger -t playa-watchdog "health check failed twice; restarting playa-jam and caddy"
+systemctl restart playa-jam caddy
 WATCHDOG
 chmod 755 /usr/local/sbin/playa-watchdog
 cat > /etc/systemd/system/playa-watchdog.service <<'UNIT'
 [Unit]
-Description=Restart Caddy if the health check keeps failing
+Description=Restart Playa services if the health check keeps failing
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/playa-watchdog

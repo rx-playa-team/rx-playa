@@ -161,6 +161,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
 
 	queries := []string{q}
 	if m, ok := ingest.DetectVariantQuery(q); ok {
@@ -176,11 +182,17 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, t := range tracks {
+			if len(out) >= limit {
+				break
+			}
 			if seen[t.ID] {
 				continue
 			}
 			seen[t.ID] = true
 			out = append(out, t)
+		}
+		if len(out) >= limit {
+			break
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"query": q, "tracks": out})
@@ -527,7 +539,10 @@ func (s *Server) ensureOpusFFmpeg(ctx context.Context, c *cache.Cache, bitrate i
 		_ = os.Remove(tmp)
 		return "", errors.New("ffmpeg: empty output")
 	}
-	_ = os.Chmod(tmp, 0o644)
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return "", err

@@ -35,6 +35,7 @@ fun adjacentProfile(
 ): Pair<String, String>? {
     val items = flattenedProfiles(accounts)
     val index = items.indexOf(accountId to profileId)
+    if (index < 0) return null
     return items.getOrNull(index + if (forward) 1 else -1)
 }
 

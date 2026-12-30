@@ -207,7 +207,7 @@ object TrackLog {
         val since = held.filter { from == null || it.at >= from }
         val window = since.filter { it.track == null || it.track == song.videoId }
         header(song, stats, from, window.size, since.size - window.size) + "\n" +
-            window.joinToString("\n") { "${CLOCK.format(Date(it.at))} ${it.level} ${it.text}" } +
+            window.joinToString("\n") { "${formatClock(it.at)} ${it.level} ${it.text}" } +
             "\n"
     }
 
@@ -234,8 +234,8 @@ object TrackLog {
         appendLine("playing: ${stats.describe()}")
         sourcesLine()?.let(::appendLine)
         appendLine(
-            "window: ${from?.let { CLOCK.format(Date(it)) } ?: "everything held"} → " +
-                "${CLOCK.format(Date())} ($count lines" +
+            "window: ${from?.let(::formatClock) ?: "everything held"} → " +
+                "${formatClock(System.currentTimeMillis())} ($count lines" +
                 (if (elsewhere > 0) ", $elsewhere for other tracks left out)" else ")"),
         )
         headerLines().forEach(::appendLine)
@@ -260,7 +260,13 @@ object TrackLog {
         return measured + promised + tier
     }
 
-    private val CLOCK = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    // SimpleDateFormat is not thread-safe; forTrack runs on Dispatchers.Default
+    // and can be called concurrently for two tracks.
+    private val CLOCK = ThreadLocal.withInitial {
+        SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
+
+    private fun formatClock(at: Long): String = CLOCK.get().format(Date(at))
 
     /**
      * How far back of a track's selection to reach when nothing was ever filed

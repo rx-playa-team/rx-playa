@@ -218,22 +218,29 @@ internal fun AndroidCanvasArtworkPlayer(
 ) {
     val context = LocalContext.current
 
-    var url by remember(canvas) { mutableStateOf(canvas.url) }
-    var rendered by remember(canvas) { mutableStateOf(false) }
+    val currentCanvas by rememberUpdatedState(canvas)
+    var url by remember { mutableStateOf(canvas.url) }
+    var rendered by remember { mutableStateOf(false) }
     // Aspect of the clip itself. Zero until the decoder reports it, which is
     // also the signal that there is nothing sensible to crop to yet.
-    var clipAspect by remember(canvas) { mutableFloatStateOf(0f) }
+    var clipAspect by remember { mutableFloatStateOf(0f) }
     var bounds by remember { mutableStateOf(IntSize.Zero) }
-    var textureView by remember(canvas) { mutableStateOf<TextureView?>(null) }
+    var textureView by remember { mutableStateOf<TextureView?>(null) }
     // Frames are counted rather than flagged, because [rendered] cannot answer
     // the question the repaint below has to ask: "did a frame land on *this*
     // surface", not "has one ever landed".
-    var frameTick by remember(canvas) { mutableIntStateOf(0) }
+    var frameTick by remember { mutableIntStateOf(0) }
     // Bumped each time the view is handed a surface to replace one that was
     // taken away — which, in practice, means each time the app comes back from
     // off screen. Not bumped for the first surface of all, which arrives with
     // nothing needing doing to it. See the repaint effect below.
-    var surfaceGeneration by remember(canvas) { mutableIntStateOf(0) }
+    var surfaceGeneration by remember { mutableIntStateOf(0) }
+    // Keep the one live state objects when the clip is replaced; the player
+    // listener and AndroidView factory below are created once and close over
+    // these, so recreating them with remember(canvas) orphaned their updates.
+    LaunchedEffect(canvas) {
+        if (url != canvas.url) url = canvas.url
+    }
     val currentContentMode by rememberUpdatedState(contentMode)
     val currentAlignPortraitTop by rememberUpdatedState(alignPortraitTop)
     val currentPortraitRevealBounds by rememberUpdatedState(portraitRevealBounds)
@@ -284,7 +291,7 @@ internal fun AndroidCanvasArtworkPlayer(
                 // One retry, at the other rendition. If that is the one that
                 // just failed there is nowhere left to go: leave the still
                 // art up rather than looping through a broken URL.
-                val alternate = canvas.fallbackUrl
+                val alternate = currentCanvas.fallbackUrl
                 if (alternate != null && alternate != url) {
                     url = alternate
                 } else {
@@ -341,8 +348,8 @@ internal fun AndroidCanvasArtworkPlayer(
     // regardless of playback state, so coming back from background always has
     // a surface ready and `onRenderedFirstFrame()` fires naturally.
     val foreground = rememberIsForeground()
-    LaunchedEffect(foreground, pausedForTransition) {
-        val play = foreground && !pausedForTransition
+    LaunchedEffect(isPlaying, foreground, pausedForTransition) {
+        val play = isPlaying && foreground && !pausedForTransition
         val afterTransition = gate.heldForTransition
         gate.heldForTransition = pausedForTransition
         // Held a moment longer on the way out of a transition, if asked: the

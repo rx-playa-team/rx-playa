@@ -165,6 +165,14 @@ object BoundedContextPersistence {
         prefs.edit().clear().commit()
     }
 
+    /** Clears in the single writer's order, without blocking the caller. */
+    @Synchronized
+    fun clearQueued() {
+        generation += 1
+        pending = null
+        writer.execute { prefs.edit().clear().commit() }
+    }
+
     /** Visible to JVM tests; the Android wrapper above remains the only writer. */
     internal fun encode(state: State): String? = runCatching {
         require(validateState(state) != null) { "invalid bounded context state" }

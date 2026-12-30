@@ -42,7 +42,17 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   protected player: shaka.Player | null = null;
   private requestMetadataManager?: RequestMetadataManager;
   private cacheManager?: CacheManager;
-  private abortController?: AbortController;
+  private controllers = new Set<AbortController>();
+  private registeredSchemes = false;
+  private static live: ShakaPlayerAdapter[] = [];
+
+  private static registerAdapter(adapter: ShakaPlayerAdapter): void {
+    const networkingEngine = shaka.net.NetworkingEngine;
+    const plugin = adapter.parseRequest.bind(adapter);
+    networkingEngine.registerScheme('http', plugin, networkingEngine.PluginPriority.PREFERRED, true);
+    networkingEngine.registerScheme('https', plugin, networkingEngine.PluginPriority.PREFERRED, true);
+    adapter.registeredSchemes = true;
+  }
 
   private requestFilter?: (type: shaka.net.NetworkingEngine.RequestType, request: shaka.extern.Request, context?: shaka.extern.RequestContext) => Promise<void>;
   private responseFilter?: (type: shaka.net.NetworkingEngine.RequestType, response: shaka.extern.Response, context?: shaka.extern.RequestContext) => Promise<void>;
@@ -57,17 +67,12 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     this.cacheManager = cacheManager;
 
     const networkingEngine = shaka.net.NetworkingEngine;
-    const schemes = [ 'http', 'https' ];
 
     if (!shaka.net.HttpFetchPlugin.isSupported())
       throw new Error('The Fetch API is not supported in this browser.');
 
-    schemes.forEach((scheme) => {
-      networkingEngine.registerScheme(
-        scheme, this.parseRequest.bind(this),
-        networkingEngine.PluginPriority.PREFERRED
-      );
-    });
+    if (!ShakaPlayerAdapter.live.includes(this)) ShakaPlayerAdapter.live.push(this);
+    ShakaPlayerAdapter.registerAdapter(this);
   }
 
   private parseRequest(
@@ -84,13 +89,13 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     });
 
     const controller = new AbortController();
-    this.abortController = controller;
+    this.controllers.add(controller);
 
     const init: RequestInit = {
       body: request.body as any || undefined,
       headers,
       method: request.method,
-      signal: this.abortController.signal,
+      signal: controller.signal,
       credentials: request.allowCrossSiteCredentials ? 'include' : undefined
     };
 
@@ -110,15 +115,19 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     );
 
     const timeoutMs = request.retryParameters.timeout;
+    let timer: shaka.util.Timer | null = null;
     if (timeoutMs) {
-      const timer = new shaka.util.Timer(() => {
+      timer = new shaka.util.Timer(() => {
         abortStatus.timedOut = true;
         controller.abort();
         console.warn('[ShakaPlayerAdapter]', 'Request aborted due to timeout:', uri, requestType);
       });
       timer.tickAfter(timeoutMs / 1000);
-      operation.finally(() => timer.stop());
     }
+    void operation.finally(() => {
+      this.controllers.delete(controller);
+      timer?.stop();
+    });
 
     return operation;
   }
@@ -483,23 +492,39 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
   }
 
   public dispose(): void {
-    if (this.abortController) {
-      this.abortController.abort();
-      this.abortController = undefined;
-    }
+    for (const controller of this.controllers) controller.abort();
+    this.controllers.clear();
 
     if (this.player) {
       const networkingEngine = this.player.getNetworkingEngine();
-     
-      if (networkingEngine && this.requestFilter && this.responseFilter) {
+
+      if (networkingEngine && this.requestFilter) {
         networkingEngine.unregisterRequestFilter(this.requestFilter);
+      }
+      if (networkingEngine && this.responseFilter) {
         networkingEngine.unregisterResponseFilter(this.responseFilter);
       }
-
-      shaka.net.NetworkingEngine.unregisterScheme('http');
-      shaka.net.NetworkingEngine.unregisterScheme('https');
-
+      this.requestFilter = undefined;
+      this.responseFilter = undefined;
       this.player = null;
+    }
+
+    if (this.registeredSchemes) {
+      this.registeredSchemes = false;
+      const live = ShakaPlayerAdapter.live;
+      const at = live.indexOf(this);
+      if (at >= 0) live.splice(at, 1);
+      const next = live[live.length - 1];
+      if (next) {
+        ShakaPlayerAdapter.registerAdapter(next);
+      } else {
+        // Restore Shaka's own HTTP plugins rather than leaving http(s)
+        // unregistered for every other Shaka player on the page.
+        const networkingEngine = shaka.net.NetworkingEngine;
+        const priority = networkingEngine.PluginPriority.PREFERRED;
+        networkingEngine.registerScheme('http', shaka.net.HttpFetchPlugin.parse, priority, true);
+        networkingEngine.registerScheme('https', shaka.net.HttpFetchPlugin.parse, priority, true);
+      }
     }
   }
 }

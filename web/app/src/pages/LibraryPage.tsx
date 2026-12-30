@@ -31,7 +31,7 @@ export default function LibraryPage() {
   const { missing } = useYouTubeReady();
   const auth = useYtAuth();
   const signedIn = useSignedIn();
-  const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
+  const library = useLibrary(isLibrarySection(section) ? section : null);
   const loadMore = useLoadMore(
     library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
       ? () => void library.fetchNextPage()

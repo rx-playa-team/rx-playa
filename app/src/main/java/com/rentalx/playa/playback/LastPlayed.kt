@@ -58,10 +58,14 @@ object LastPlayed {
         val encoded = runCatching {
             json.encodeToString(StoredQueue.serializer(), stored)
         }.getOrNull() ?: return
-        prefs.edit()
-            .putString(KEY_QUEUE, encoded)
-            .putInt(KEY_INDEX, safeIndex - bounds.first)
-            .apply()
+        // Same single writer as the immediate path: an async apply() from the
+        // caller thread could otherwise land after a later clear/commit.
+        writer.execute {
+            prefs.edit()
+                .putString(KEY_QUEUE, encoded)
+                .putInt(KEY_INDEX, safeIndex - bounds.first)
+                .commit()
+        }
     }
 
     /**
@@ -152,6 +156,11 @@ object LastPlayed {
     fun clearImmediately() {
         runCatching { writer.submit { prefs.edit().clear().commit() }.get() }
             .onFailure { if (it is InterruptedException) Thread.currentThread().interrupt() }
+    }
+
+    /** Ordered with the writer without blocking the caller. */
+    fun clearQueued() {
+        runCatching { writer.execute { prefs.edit().clear().commit() } }
     }
 
     @Serializable

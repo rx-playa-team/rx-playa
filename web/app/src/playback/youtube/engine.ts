@@ -194,7 +194,9 @@ export class YouTubeEngine {
           );
           return track;
         } catch (error) {
-          if (error instanceof SupersededError) throw error;
+          if (error instanceof SupersededError || generation !== this.generation) {
+            throw error instanceof SupersededError ? error : new SupersededError('Replaced by a newer load');
+          }
           lastError = error;
           skip.add(resolved.client);
           excludeClient(videoId, resolved.client, `streaming failed: ${describe(error)}`, resolved.signed);
@@ -202,6 +204,11 @@ export class YouTubeEngine {
       }
       throw lastError instanceof Error ? lastError : new Error('No YouTube client could stream this track');
     } catch (error) {
+      if (generation !== this.generation && !(error instanceof SupersededError)) {
+        const superseded = new SupersededError('Replaced by a newer load');
+        trackLog.i('load superseded; ignoring its failure', videoId);
+        throw superseded;
+      }
       if (!(error instanceof SupersededError)) {
         trackLog.e(`load failed: ${describe(error)}`, videoId);
       }
@@ -251,7 +258,9 @@ export class YouTubeEngine {
         } else throw error;
       });
     }
+    this.checkCurrent(generation);
     await this.firstAudio(generation);
+    this.checkCurrent(generation);
 
     const basic = info.basic_info;
     return {
@@ -419,7 +428,11 @@ export class YouTubeEngine {
   /** Resolves once the element has data to play, or rejects after the timeout. */
   private firstAudio(generation: number): Promise<void> {
     const audio = this.audio;
-    if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return Promise.resolve();
+    if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+      return generation === this.generation
+        ? Promise.resolve()
+        : Promise.reject(new SupersededError('Replaced by a newer load'));
+    }
     return new Promise((resolve, reject) => {
       const done = () => {
         clearTimeout(timer);
@@ -429,7 +442,11 @@ export class YouTubeEngine {
       };
       const timer = setTimeout(() => {
         audio.removeEventListener('canplay', done);
-        reject(new Error(`no audio within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`));
+        reject(
+          generation !== this.generation
+            ? new SupersededError('Replaced by a newer load')
+            : new Error(`no audio within ${FIRST_AUDIO_TIMEOUT_MS / 1000}s`),
+        );
       }, FIRST_AUDIO_TIMEOUT_MS);
       audio.addEventListener('canplay', done);
     });

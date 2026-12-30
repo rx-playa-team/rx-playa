@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/KabirSinghBhatia/Playa/backend/clock"
 	"github.com/KabirSinghBhatia/Playa/backend/codes"
@@ -47,23 +48,23 @@ func TrackFromWire(raw map[string]interface{}) *Track {
 		return nil
 	}
 	if len(vid) > 128 {
-		vid = vid[:128]
+		vid = truncateUTF8(vid, 128)
 	}
 
 	title, _ := raw["title"].(string)
 	if len(title) > 300 {
-		title = title[:300]
+		title = truncateUTF8(title, 300)
 	}
 
 	artist, _ := raw["artist"].(string)
 	if len(artist) > 300 {
-		artist = artist[:300]
+		artist = truncateUTF8(artist, 300)
 	}
 
 	var thumbPtr *string
 	if t, ok := raw["thumbnailUrl"].(string); ok && t != "" {
 		if len(t) > 1000 {
-			t = t[:1000]
+			t = truncateUTF8(t, 1000)
 		}
 		thumbPtr = &t
 	}
@@ -71,6 +72,9 @@ func TrackFromWire(raw map[string]interface{}) *Track {
 	var durPtr *int64
 	if d, ok := raw["durationMs"].(float64); ok && d > 0 {
 		dur := int64(d)
+		if dur > MaxTimelineMs {
+			dur = MaxTimelineMs
+		}
 		durPtr = &dur
 	}
 
@@ -86,21 +90,37 @@ func TrackFromWire(raw map[string]interface{}) *Track {
 	}
 }
 
+// truncateUTF8 cuts s to at most max bytes without splitting a UTF-8 rune.
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// MaxTimelineMs is a sanity ceiling (24 h) for track durations and playhead
+// positions; larger wire values used to overflow the int64 conversion.
+const MaxTimelineMs int64 = 24 * 60 * 60 * 1000
+
 // PlaybackState tracks playhead, playback mode, anchor timestamps, and queue sequencing.
 type PlaybackState struct {
-	Track         *Track   `json:"track"`
-	Queue         []*Track `json:"-"`
-	QueueIndex    int      `json:"queueIndex"`
-	IsPlaying     bool     `json:"isPlaying"`
-	PositionMs    int64    `json:"positionMs"`
-	AnchorMs      int64    `json:"anchorMs"`
-	Seq           int      `json:"seq"`
-	QueueSeq      int      `json:"queueSeq"`
-	UpdatedBy     *string  `json:"updatedBy"`
-	UpdatedAtMs   int64    `json:"updatedAtMs"`
-	StartedBy     *string  `json:"startedBy"`
-	StartedByName *string  `json:"startedByName"`
-	AutoplayEnabled bool   `json:"autoplayEnabled"`
+	Track           *Track   `json:"track"`
+	Queue           []*Track `json:"-"`
+	QueueIndex      int      `json:"queueIndex"`
+	IsPlaying       bool     `json:"isPlaying"`
+	PositionMs      int64    `json:"positionMs"`
+	AnchorMs        int64    `json:"anchorMs"`
+	Seq             int      `json:"seq"`
+	QueueSeq        int      `json:"queueSeq"`
+	UpdatedBy       *string  `json:"updatedBy"`
+	UpdatedAtMs     int64    `json:"updatedAtMs"`
+	StartedBy       *string  `json:"startedBy"`
+	StartedByName   *string  `json:"startedByName"`
+	AutoplayEnabled bool     `json:"autoplayEnabled"`
 }
 
 func NewPlaybackState() *PlaybackState {
@@ -500,20 +520,20 @@ func (p *PlaybackState) QueueToWire() map[string]interface{} {
 
 // Member represents a joined device.
 type Member struct {
-	MemberId           string  `json:"memberId"`
-	UserId             string  `json:"userId"`
-	DeviceId           string  `json:"-"`
-	DisplayName        string  `json:"displayName"`
-	AvatarUrl          *string `json:"avatarUrl,omitempty"`
-	Token              string  `json:"-"`
-	IsHost             bool    `json:"isHost"`
-	Connected          bool    `json:"connected"`
-	JoinedAtMs         int64   `json:"joinedAtMs"`
-	LastSeenMs         int64   `json:"lastSeenMs"`
-	ControlBudget      float64 `json:"-"`
-	ControlBudgetAtMs  int64   `json:"-"`
-	FrameBudget        float64 `json:"-"`
-	FrameBudgetAtMs    int64   `json:"-"`
+	MemberId          string  `json:"memberId"`
+	UserId            string  `json:"userId"`
+	DeviceId          string  `json:"-"`
+	DisplayName       string  `json:"displayName"`
+	AvatarUrl         *string `json:"avatarUrl,omitempty"`
+	Token             string  `json:"-"`
+	IsHost            bool    `json:"isHost"`
+	Connected         bool    `json:"connected"`
+	JoinedAtMs        int64   `json:"joinedAtMs"`
+	LastSeenMs        int64   `json:"lastSeenMs"`
+	ControlBudget     float64 `json:"-"`
+	ControlBudgetAtMs int64   `json:"-"`
+	FrameBudget       float64 `json:"-"`
+	FrameBudgetAtMs   int64   `json:"-"`
 }
 
 func (m *Member) ToWire() map[string]interface{} {
@@ -855,7 +875,7 @@ func (s *PartyStore) CreateWithLimits(maxParties, maxMembers int) (*Party, error
 	for i := 0; i < 12; i++ {
 		code := codes.NewCode()
 		if _, exists := s.parties[code]; !exists {
-		p := NewPartyWithMaxMembers(code, maxMembers)
+			p := NewPartyWithMaxMembers(code, maxMembers)
 			s.parties[code] = p
 			return p, nil
 		}

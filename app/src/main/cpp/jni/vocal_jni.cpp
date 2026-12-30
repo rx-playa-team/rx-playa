@@ -44,6 +44,7 @@ Java_com_rentalx_playa_playback_smart_VocalSpectrogram_nativeCompute(
     jfloatArray left,
     jfloatArray right,
     jdouble sample_rate) {
+  try {
   if (left == nullptr || right == nullptr) {
     return env->NewFloatArray(0);
   }
@@ -66,6 +67,9 @@ Java_com_rentalx_playa_playback_smart_VocalSpectrogram_nativeCompute(
     env->SetFloatArrayRegion(result, 0, produced, spectrogram.values.data());
   }
   return result;
+  } catch (...) {
+    return env->NewFloatArray(0);
+  }
 }
 
 JNIEXPORT jint JNICALL

@@ -77,6 +77,6 @@ object WebDavRepository {
     internal fun parentFolderName(fileUrl: String): String? = runCatching {
         val path = java.net.URI(fileUrl).path.orEmpty().trimEnd('/')
         val parent = path.substringBeforeLast('/', "").substringAfterLast('/').trim()
-        URLDecoder.decode(parent, "UTF-8").takeIf { it.isNotBlank() }
+        parent.takeIf { it.isNotBlank() }
     }.getOrNull()
 }

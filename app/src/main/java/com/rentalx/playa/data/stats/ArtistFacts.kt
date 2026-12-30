@@ -184,18 +184,24 @@ object ArtistFacts {
      */
     private suspend fun worker() {
         for (name in requests) {
-            val existing = known[key(name)]
-            if (existing?.browseId == null) {
-                runCatching { fetchCard(name) }
-                    .onFailure { Log.w(TAG, "Artist lookup failed for $name", it) }
+            try {
+                val existing = known[key(name)]
+                if (existing?.browseId == null) {
+                    runCatching { fetchCard(name) }
+                        .onFailure { Log.w(TAG, "Artist lookup failed for $name", it) }
+                }
+                if (genresAvailable && existing?.genres.isNullOrEmpty()) {
+                    runCatching { fetchGenres(name) }
+                        .onFailure { Log.w(TAG, "Genre lookup failed for $name", it) }
+                }
+                // Published straight away so an open Replay picks the answer up;
+                // the disk copy follows on its own timer, above.
+                _revision.value++
+            } finally {
+                // A failed lookup must be retryable on the next play rather than
+                // staying suppressed for the life of the process.
+                queued.remove(key(name))
             }
-            if (genresAvailable && existing?.genres.isNullOrEmpty()) {
-                runCatching { fetchGenres(name) }
-                    .onFailure { Log.w(TAG, "Genre lookup failed for $name", it) }
-            }
-            // Published straight away so an open Replay picks the answer up;
-            // the disk copy follows on its own timer, above.
-            _revision.value++
             delay(REQUEST_SPACING_MS)
         }
     }

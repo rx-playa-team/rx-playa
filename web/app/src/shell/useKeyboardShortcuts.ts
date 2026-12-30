@@ -10,16 +10,22 @@ function typing(target: EventTarget | null): boolean {
   return element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName);
 }
 
+let focusTimer: ReturnType<typeof setTimeout> | undefined;
+
 function focusSearch(navigate: ReturnType<typeof useNavigate>) {
+  clearTimeout(focusTimer);
+  focusTimer = undefined;
   const field = document.querySelector<HTMLInputElement>('input[type="search"]');
   if (field) return field.focus();
   navigate('/search');
   // The search page is lazy: focus its field once it has rendered (for up to 3 s).
   const started = performance.now();
   const attempt = () => {
+    focusTimer = undefined;
+    if (!window.location.pathname.startsWith('/search')) return;
     const field = document.querySelector<HTMLInputElement>('input[type="search"]');
     if (field) field.focus();
-    else if (performance.now() - started < 3000) setTimeout(attempt, 50);
+    else if (performance.now() - started < 3000) focusTimer = setTimeout(attempt, 50);
   };
   attempt();
 }
@@ -78,6 +84,10 @@ export function useKeyboardShortcuts() {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      clearTimeout(focusTimer);
+      focusTimer = undefined;
+    };
   }, [navigate]);
 }

@@ -282,15 +282,16 @@ class BeatTracker(
             val deduped = ArrayList<Int>()
             var index = 0
             while (index < peaks.size) {
-                var mean = peaks[index].toDouble()
+                var end = index
+                var sum = peaks[index].toDouble()
                 var count = 1
-                while (index + 1 < peaks.size && peaks[index + 1] - mean <= 1) {
-                    index += 1
+                while (end + 1 < peaks.size && peaks[end + 1] - peaks[end] <= 1) {
+                    end += 1
                     count += 1
-                    mean += (peaks[index] - mean) / count
+                    sum += peaks[end]
                 }
-                deduped += mean.roundToInt()
-                index += 1
+                deduped += (sum / count).roundToInt()
+                index = end + 1
             }
 
             return deduped.map { frame ->

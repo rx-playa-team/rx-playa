@@ -207,7 +207,10 @@ function getDecks(): Promise<Deck[]> {
     // For browser-driven tests: the elements aren't in the DOM.
     if (import.meta.env.DEV) Object.defineProperty(window, '__bcAudio', { get: getAudio, configurable: true });
     return decks;
-  })();
+  })().catch((error) => {
+    decksPromise = null;
+    throw error;
+  });
   return decksPromise;
 }
 
@@ -292,6 +295,9 @@ function ensureAutomix(): Promise<AutomixGraph | null> {
     applyVolumes();
     if (import.meta.env.DEV) Object.assign(window, { __bcAutomix: built, __bcAnalyzer: analyzer });
     return built;
+  }).catch((error) => {
+    graphPromise = null;
+    throw error;
   });
   return graphPromise;
 }
@@ -918,11 +924,23 @@ function maybeCrossfade() {
     .then((track) => {
       if (!fade || fade.token !== token || !decks) return;
       fade.pending = false;
+      // Use the live queue: edits made while the next track was loading must
+      // not be reverted by writing the snapshot plan.queue back.
+      const latest = planNext(true);
+      if (!latest || latest.kind !== 'index' ||
+        latest.queue[latest.index]?.track.videoId !== entry.track.videoId) {
+        trackLog.i(`crossfade cancelled: queue changed while loading`, entry.track.videoId);
+        fade = null;
+        back.gain = 1;
+        void back.engine.stop().catch(() => {});
+        applyVolumes();
+        return;
+      }
       const from = front;
       const to = back;
       // The new track is the one playing now, as far as everything else knows.
       active = 1 - active;
-      usePlayer.setState((s) => ({ queue: plan.queue, index: plan.index, deck: s.deck + 1, status: 'playing' }));
+      usePlayer.setState((s) => ({ queue: latest.queue, index: latest.index, deck: s.deck + 1, status: 'playing' }));
       applyTrack(track, entry.track);
       afterTrackStarted();
 

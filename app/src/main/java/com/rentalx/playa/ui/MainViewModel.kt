@@ -993,6 +993,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = likeStatusOf(song.videoId)
         if (previous == status) return
         val previousEntry = TrackRatingStore.entry(song.videoId)
+        var offlineToggled = false
         // A file on the device keeps its heart in its own list, and the media
         // notification reads that list rather than the rating store — see
         // `PlaybackService.isLiked`. Writing only the rating left the heart on
@@ -1000,10 +1001,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // surfaces disagreed about the same song.
         if (song.localUri != null) {
             val wantLiked = status == LikeStatus.LIKE
-            if (wantLiked != OfflinePlaylists.isLiked(song)) OfflinePlaylists.toggleLike(song)
+            if (wantLiked != OfflinePlaylists.isLiked(song)) {
+                OfflinePlaylists.toggleLike(song)
+                offlineToggled = true
+            }
         }
         TrackRatingStore.set(song, status)
-
         val youtubeTrack = song.videoId.matches(Regex("[A-Za-z0-9_-]{11}")) &&
             !song.isSpotifySourceTrack && !song.isVkSourceTrack &&
             !song.videoId.startsWith("soundcloud:")
@@ -1011,7 +1014,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             youtubeTrack && _signedIn.value -> {
                 val identity = tasteListenerKey()
                 viewModelScope.launch {
-                    YtMusicRepository.rate(song.videoId, status).fold(
+                    val result = YtMusicRepository.rate(song.videoId, status)
+                    if (identity != tasteListenerKey()) return@launch
+                    result.fold(
                         onSuccess = {
                             TasteSignalStore.rememberRating(identity, song.videoId, status)
                             libraryStale = true
@@ -1020,7 +1025,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 forgetFromLibrary(song.videoId)
                             }
                         },
-                        onFailure = { TrackRatingStore.restore(song, previous, previousEntry) },
+                        onFailure = {
+                            TrackRatingStore.restore(song, previous, previousEntry)
+                            if (offlineToggled) OfflinePlaylists.toggleLike(song)
+                        },
                     )
                 }
             }
@@ -2072,8 +2080,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openMoodGenre(item: MoodGenre) {
         _selectedMoodGenre.value = item
         _moodGenreShelves.value = UiState.Loading
-        viewModelScope.launch {
-            _moodGenreShelves.value = YtMusicRepository.moodGenreShelves(item.browseId, item.params).fold(
+        moodGenreJob?.cancel()
+        val browseId = item.browseId
+        val params = item.params
+        moodGenreJob = viewModelScope.launch {
+            val result = YtMusicRepository.moodGenreShelves(browseId, params)
+            val selected = _selectedMoodGenre.value
+            if (selected?.browseId != browseId || selected.params != params) return@launch
+            _moodGenreShelves.value = result.fold(
                 onSuccess = { shelves ->
                     if (shelves.isEmpty()) UiState.Error(text(R.string.nothing_to_explore))
                     else UiState.Success(shelves)
@@ -2083,8 +2097,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var moodGenreJob: Job? = null
+
     fun closeMoodGenre(): Boolean {
         if (_selectedMoodGenre.value == null) return false
+        moodGenreJob?.cancel()
+        moodGenreJob = null
         _selectedMoodGenre.value = null
         return true
     }
@@ -2246,9 +2264,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val file = File(getApplication<Application>().filesDir, TOP_PICKS_FILE)
         val slot = topPicksSlot()
         topPicksJob = viewModelScope.launch {
-            val stored = withContext(Dispatchers.IO) {
+            val storedRaw = withContext(Dispatchers.IO) {
                 runCatching { file.takeIf { it.exists() }?.readText() }.getOrNull()?.let(TopPicks::decode)
-            }?.takeIf { it.listener == identity && it.picks.isNotEmpty() }
+            }
+            // The account may have changed while the file was being read.
+            if (identity != listenerKey()) return@launch
+            val stored = storedRaw?.takeIf { it.listener == identity && it.picks.isNotEmpty() }
             stored?.let { AppleArtistPhotos.seed(it.photos) }
             if (stored != null) {
                 _topPicks.value = stored.picks

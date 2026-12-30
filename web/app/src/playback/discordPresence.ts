@@ -3,7 +3,7 @@ import type { DiscordNowPlaying } from '@playa/shared/bridge';
 import { getBridge } from '@/extension/bridge';
 import { useDiscord, useDiscordOptions } from '@/extension/useDiscord';
 import { sizedArtwork } from '@/lib/artwork';
-import { getAudio, usePlayer } from '@/state/player';
+import { getAudio, getPlayhead, usePlayer } from '@/state/player';
 
 /**
  * Tells the extension what's playing, for the Discord card (prompt §7.2).
@@ -24,13 +24,14 @@ function nowPlaying(): DiscordNowPlaying | null {
   const audio = getAudio();
   if (!np) return null;
   const durationSec = audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : np.durationSec;
+  const head = getPlayhead();
   return {
     videoId: np.videoId,
     title: np.title,
     artist: np.artist,
     album: queue[index]?.track.album?.name ?? null,
     artworkUrl: np.artworkUrl ? sizedArtwork(np.artworkUrl, ART_PX) : null,
-    positionMs: Math.round((audio?.currentTime ?? 0) * 1000),
+    positionMs: Math.round((head?.sec ?? 0) * 1000),
     durationMs: Math.round(durationSec * 1000),
     playbackRate: audio?.playbackRate || 1,
   };

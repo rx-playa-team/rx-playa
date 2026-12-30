@@ -364,8 +364,17 @@ export class Gateway {
     this.retryNow();
     if (!this.ready) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, SESSION_WAIT_MS);
-        this.readyWaiters.push(() => (clearTimeout(timer), resolve()));
+        let timer: ReturnType<typeof setTimeout>;
+        const waiter = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        timer = setTimeout(() => {
+          const at = this.readyWaiters.indexOf(waiter);
+          if (at >= 0) this.readyWaiters.splice(at, 1);
+          resolve();
+        }, SESSION_WAIT_MS);
+        this.readyWaiters.push(waiter);
       });
     }
     if (this.ready) this.deliver(presence);
@@ -442,6 +451,7 @@ export async function buildPresence(token: string, track: DiscordNowPlaying, opt
 // ---- The service ----------------------------------------------------------------
 
 let gateway: Gateway | null = null;
+let gatewayToken: string | null = null;
 let gatewayStatus: DiscordState['gateway'] = 'off';
 let gatewayProblem: string | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -479,18 +489,23 @@ async function announce(): Promise<void> {
 }
 
 function closeGateway(): void {
-  clearTimeout(idleTimer);
-  gateway?.close();
-  gateway = null;
+	clearTimeout(idleTimer);
+	gateway?.close();
+	gateway = null;
+	gatewayToken = null;
 }
 
 function ensureGateway(token: string): Gateway {
-  gateway ??= new Gateway(token, (status, problem) => {
-    gatewayStatus = status;
-    gatewayProblem = problem ?? (status === 'error' ? gatewayProblem : null);
-    void announce();
-  });
-  return gateway;
+	if (gateway && gatewayToken !== token) closeGateway();
+	if (!gateway) {
+		gatewayToken = token;
+		gateway = new Gateway(token, (status, problem) => {
+			gatewayStatus = status;
+			gatewayProblem = problem ?? (status === 'error' ? gatewayProblem : null);
+			void announce();
+		});
+	}
+	return gateway;
 }
 
 /** The page reports what's playing; null takes the card down but leaves the socket up for a while. */

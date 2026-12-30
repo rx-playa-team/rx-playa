@@ -14,7 +14,7 @@ func getInt(key string, fallback int) int {
 		return fallback
 	}
 	parsed, err := strconv.Atoi(strings.TrimSpace(val))
-	if err != nil {
+	if err != nil || parsed <= 0 {
 		return fallback
 	}
 	return parsed
@@ -98,7 +98,7 @@ var (
 	CreateRatePerMinute    = getInt("JAM_CREATE_RATE_PER_MINUTE", 2)
 	RateLimitMaxEntries    = getInt("JAM_RATE_LIMIT_MAX_ENTRIES", 10000)
 	RequestMaxBytes        = int64(getInt("JAM_REQUEST_MAX_BYTES", 16*1024))
-	WebSocketMaxBytes      = int64(getInt("JAM_WEBSOCKET_MAX_BYTES", 16*1024))
+	WebSocketMaxBytes      = int64(getInt("JAM_WEBSOCKET_MAX_BYTES", 128*1024))
 	ConnectionIdleMs       = int64(getInt("JAM_CONNECTION_IDLE_MS", 15*60*1000))
 	FrameRatePerSecond     = float64(getInt("JAM_FRAME_RATE_PER_SECOND", 30))
 	AllowedOrigins         = getCSV("JAM_ALLOWED_ORIGINS", "")

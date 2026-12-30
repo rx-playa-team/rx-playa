@@ -25,5 +25,8 @@ export function sizedArtwork(url: string, cssPx: number, aspect = 1): string {
 /** A square artwork at an exact pixel size (Media Session, canvases). */
 export function artworkAtPixels(url: string, px: number): string {
   if (!RESIZABLE.test(url)) return url;
-  return `${url.replace(/=[^/=]*$/, '')}=w${px}-h${px}-l90-rj`;
+  const match = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(url);
+  if (!match) return `${url.replace(/=[^/=]*$/, '')}=w${px}-h${px}-l90-rj`;
+  const base = match[1]!.replace(/=[^/=]*$/, '');
+  return `${base}=w${px}-h${px}-l90-rj${match[2] ?? ''}${match[3] ?? ''}`;
 }

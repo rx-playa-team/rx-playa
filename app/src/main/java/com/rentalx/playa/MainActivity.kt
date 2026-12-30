@@ -122,6 +122,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -1660,10 +1661,15 @@ private fun PlayaApp(
     // to the same route starts fresh.
     val pageStates = rememberSaveableStateHolder()
     val pageKeysSeen = remember { mutableSetOf<String>() }
+    val composedPageKeys = remember { mutableSetOf<String>() }
     val livePageKeys = navigator.entries.map { AppDestination.Route(it).key } +
         detailStack.map { AppDestination.Release(it.browseId).key }
+    val latestLivePageKeys = rememberUpdatedState(livePageKeys.toSet())
     LaunchedEffect(livePageKeys) {
-        val gone = pageKeysSeen.filter { it !in livePageKeys }
+        val live = livePageKeys.toSet()
+        // A popped page can still be composed as the outgoing transition slot;
+        // its state is removed from the composition's onDispose instead.
+        val gone = pageKeysSeen.filter { it !in live && it !in composedPageKeys }
         gone.forEach(pageStates::removeState)
         pageKeysSeen.removeAll(gone.toSet())
     }
@@ -5026,7 +5032,18 @@ private fun PlayaApp(
                             if (isPreview || destination is AppDestination.Tab) {
                                 pageContent()
                             } else {
-                                pageKeysSeen += key
+                                val pageKey = key
+                                DisposableEffect(pageKey) {
+                                    pageKeysSeen += pageKey
+                                    composedPageKeys += pageKey
+                                    onDispose {
+                                        composedPageKeys -= pageKey
+                                        if (pageKey !in latestLivePageKeys.value) {
+                                            pageStates.removeState(pageKey)
+                                            pageKeysSeen -= pageKey
+                                        }
+                                    }
+                                }
                                 pageStates.SaveableStateProvider(key, pageContent)
                             }
                         }

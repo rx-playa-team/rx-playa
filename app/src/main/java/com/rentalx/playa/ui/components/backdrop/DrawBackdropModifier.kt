@@ -404,10 +404,9 @@ private class DrawBackdropNode(
         if (layer != null) {
             val scale = backdropScale
             if (scale != 1f && layer.size.width > 0 && layer.size.height > 0) {
-                // Match actual truncated integer pixel bounds so edge pixels never clamp/underfill.
-                val sx = size.width / layer.size.width.toFloat()
-                val sy = size.height / layer.size.height.toFloat()
-                scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) {
+                // The recorded layer includes `padding` around a downscaled copy,
+                // so the inverse of the backdrop scale maps it back exactly.
+                scale(scaleX = 1f / scale, scaleY = 1f / scale, pivot = Offset.Zero) {
                     drawLayer(layer)
                 }
             } else {

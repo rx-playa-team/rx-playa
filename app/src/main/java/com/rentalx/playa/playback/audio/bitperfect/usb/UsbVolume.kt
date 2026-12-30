@@ -69,10 +69,10 @@ internal object UsbVolume {
                         sources[u(3)] = u(4)
                         val size = if (uac2) 4 else u(5)
                         val start = if (uac2) 5 else 6
-                        if (size == 0 || size > 4 || len < start + size + 1) continue
+                        if (size == 0 || size > 4 || len < start + size) continue
                         fun writable(channel: Int): Boolean {
                             val pos = start + channel * size
-                            if (pos + size >= len) return false
+                            if (pos + size > len) return false
                             return if (uac2) (u(pos) shr 2) and 3 == 3 else u(pos) and 2 != 0
                         }
                         val controlled = when {

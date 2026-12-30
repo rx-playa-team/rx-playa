@@ -284,12 +284,15 @@ export class AutoDJ {
       const now = this.host.ctx.currentTime;
 
       if (this.state === 'scheduled' && this.plan && this.blend) {
-        const handoffAt = this.loopTimes?.handoffAt ?? this.plan.t0 + this.plan.durationSec / 2;
-        if (!this.blend.handedOff && now >= handoffAt) {
-          this.blend.handedOff = true;
+        // handoff() may call cancel() and clear this.plan; keep local refs.
+        const plan = this.plan;
+        const blend = this.blend;
+        const handoffAt = this.loopTimes?.handoffAt ?? plan.t0 + plan.durationSec / 2;
+        if (!blend.handedOff && now >= handoffAt) {
+          blend.handedOff = true;
           this.host.handoff();
         }
-        if (now > this.plan.t0 + this.plan.durationSec + 0.3) this.completeTransition();
+        if (now > plan.t0 + plan.durationSec + 0.3) this.completeTransition();
         this.push();
         return;
       }

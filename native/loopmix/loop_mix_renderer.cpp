@@ -127,6 +127,15 @@ double Deck::knotRate(double t) const {
 Renderer::Renderer(int sampleRate) : sampleRate_(sampleRate > 0 ? sampleRate : 44100) {}
 
 void Renderer::prepare() {
+  // Reserve enough for the usual playback block so render() (on the audio
+  // thread) does not hit the allocator in steady state.
+  constexpr int kReserveFrames = 8192;
+  inLeft_.reserve(kReserveFrames);
+  inRight_.reserve(kReserveFrames);
+  outLeft_.reserve(kReserveFrames);
+  outRight_.reserve(kReserveFrames);
+  mixLeft_.reserve(kReserveFrames);
+  mixRight_.reserve(kReserveFrames);
   for (Deck& deck : decks_) {
     // The cheaper preset with its computation spread evenly: the mix is
     // written well ahead of the speaker, so latency costs nothing, and an even

@@ -93,12 +93,12 @@ func (e *Encoder) check(rc C.int, what string) error {
 
 // Lookahead is the encoder delay in samples, which a gapless player subtracts
 // from the stream's start.
-func (e *Encoder) Lookahead() int {
+func (e *Encoder) Lookahead() (int, error) {
 	var v C.int
 	if rc := C.get_lookahead(e.e, &v); rc != C.OPUS_OK {
-		return 0
+		return 0, fmt.Errorf("opusenc: lookahead: %s", strerror(rc))
 	}
-	return int(v)
+	return int(v), nil
 }
 
 // EncodeFloat32 encodes interleaved float32 samples in [-1, 1] and returns the

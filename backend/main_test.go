@@ -45,8 +45,11 @@ func TestRESTEndpoints(t *testing.T) {
 
 	// 1. Health check
 	res, err := http.Get(ts.URL + "/healthz")
-	if err != nil || res.StatusCode != http.StatusOK {
-		t.Fatalf("GET /healthz failed: status %v, err %v", res.StatusCode, err)
+	if err != nil {
+		t.Fatalf("GET /healthz failed: %v", err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz failed: status %v", res.StatusCode)
 	}
 	var health map[string]interface{}
 	_ = json.NewDecoder(res.Body).Decode(&health)
@@ -56,18 +59,27 @@ func TestRESTEndpoints(t *testing.T) {
 
 	// 1b. Non-existent subpaths must return 404, not root 200
 	resBogusHealth, err := http.Get(ts.URL + "/1324/healthz")
-	if err != nil || resBogusHealth.StatusCode != http.StatusNotFound {
-		t.Fatalf("Expected 404 for /1324/healthz, got %v, err %v", resBogusHealth.StatusCode, err)
+	if err != nil {
+		t.Fatalf("GET /1324/healthz failed: %v", err)
+	}
+	if resBogusHealth.StatusCode != http.StatusNotFound {
+		t.Fatalf("Expected 404 for /1324/healthz, got %v", resBogusHealth.StatusCode)
 	}
 	resBogusPath, err := http.Get(ts.URL + "/1324")
-	if err != nil || resBogusPath.StatusCode != http.StatusNotFound {
-		t.Fatalf("Expected 404 for /1324, got %v, err %v", resBogusPath.StatusCode, err)
+	if err != nil {
+		t.Fatalf("GET /1324 failed: %v", err)
+	}
+	if resBogusPath.StatusCode != http.StatusNotFound {
+		t.Fatalf("Expected 404 for /1324, got %v", resBogusPath.StatusCode)
 	}
 
 	// 2. Server time
 	resTime, err := http.Get(ts.URL + "/api/time")
-	if err != nil || resTime.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/time failed: status %v, err %v", resTime.StatusCode, err)
+	if err != nil {
+		t.Fatalf("GET /api/time failed: %v", err)
+	}
+	if resTime.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/time failed: status %v", resTime.StatusCode)
 	}
 	var timeResp map[string]interface{}
 	_ = json.NewDecoder(resTime.Body).Decode(&timeResp)
@@ -83,8 +95,11 @@ func TestRESTEndpoints(t *testing.T) {
 	}
 	b, _ := json.Marshal(createBody)
 	createRes, err := http.Post(ts.URL+"/api/parties", "application/json", bytes.NewReader(b))
-	if err != nil || createRes.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /api/parties failed: status %v, err %v", createRes.StatusCode, err)
+	if err != nil {
+		t.Fatalf("POST /api/parties failed: %v", err)
+	}
+	if createRes.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/parties failed: status %v", createRes.StatusCode)
 	}
 	var partyResp map[string]interface{}
 	_ = json.NewDecoder(createRes.Body).Decode(&partyResp)
@@ -278,8 +293,11 @@ func postPresence(t *testing.T, ts *httptest.Server, body string, origin string)
 func liveStats(t *testing.T, ts *httptest.Server) presence.Counts {
 	t.Helper()
 	res, err := http.Get(ts.URL + "/api/stats/live")
-	if err != nil || res.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/stats/live failed: status %v, err %v", res.StatusCode, err)
+	if err != nil {
+		t.Fatalf("GET /api/stats/live failed: %v", err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/stats/live failed: status %v", res.StatusCode)
 	}
 	if got := res.Header.Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Fatalf("stats must be readable from any site, got Access-Control-Allow-Origin %q", got)
@@ -399,8 +417,11 @@ func TestLiveBadge(t *testing.T) {
 	presenceTracker.Sweep(clock.NowMs())
 
 	res, err := http.Get(ts.URL + "/api/stats/live/badge.svg")
-	if err != nil || res.StatusCode != http.StatusOK {
-		t.Fatalf("GET badge failed: status %v, err %v", res.StatusCode, err)
+	if err != nil {
+		t.Fatalf("GET badge failed: %v", err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET badge failed: status %v", res.StatusCode)
 	}
 	// GitHub's camo proxy only refetches when the origin says not to cache.
 	if got := res.Header.Get("Cache-Control"); !strings.Contains(got, "no-cache") {

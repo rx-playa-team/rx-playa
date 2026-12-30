@@ -124,7 +124,7 @@ object SourceRadio {
         limit: Int,
         maxPages: Int = WAVE_MAX_PAGES,
     ): List<Song> = waveMutex.withLock {
-        val configId = SourceRegistry.active()
+        val configId = SourceRegistry.activeForPlayback()
             .firstOrNull { it.kind == SourceKind.YANDEX_MUSIC }
             ?.configId ?: return@withLock emptyList()
         val token = AppSettings.yandexMusicToken.value.trim()
@@ -213,8 +213,8 @@ object SourceRadio {
         if (SourceRegistry.config(configId)?.kind != SourceKind.YANDEX_MUSIC) return emptyList()
         val token = AppSettings.yandexMusicToken.value.trim()
         if (token.isBlank()) return emptyList()
-        val cacheKey = "yandex-track:$trackId"
         val fetchLimit = (limit * 3).coerceAtLeast(36)
+        val cacheKey = "yandex-track:$trackId|$fetchLimit"
         val now = System.currentTimeMillis()
         cache[cacheKey]?.let { (at, rows) ->
             if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
@@ -286,7 +286,7 @@ object SourceRadio {
             if (now - at < RESULT_CACHE_MS) return freshRelated(rows, limit)
         }
         val (primaryRows, cloudRows) = coroutineScope {
-            val nonYouTube = SourceRegistry.active()
+            val nonYouTube = SourceRegistry.activeForPlayback()
                 .filter { it.kind != SourceKind.YOUTUBE }
                 .sortedBy { it.kind.rank }
             val fastSources = nonYouTube.filter { source ->
@@ -312,34 +312,7 @@ object SourceRadio {
                         rows
                     }
                 }
-            // SoundCloud is playable natively but is not a playback source in
-            // SourceRegistry. It is only a fallback: asking it together with
-            // the real sources keeps a wave alive when they are refused, but
-            // its rows are kept out of the result whenever the lossless-capable
-            // sources already answered enough (otherwise the station turns
-            // into a lossy SoundCloud list and FLAC/Lossless disappears).
-            val soundCloudJob = async {
-                withTimeoutOrNull(timeoutMs) {
-                    runCatching {
-                        SoundCloudPlaylistImporter.search(query, fetchLimit)
-                            .filterNot { it.aiTagged }
-                            .mapIndexed { index, track -> track.toSearchSong(index) }
-                    }.onFailure {
-                        if (it is CancellationException) throw it
-                        TrackLog.d("Playa", "wave radio: SoundCloud failed: ${it.message}")
-                    }.getOrDefault(emptyList())
-                }.orEmpty()
-            }
-            // SoundCloud's own related graph nominates neighbouring artists
-            // rather than more uploads by the seed's act — the difference
-            // between a one-artist list and a station when YouTube and Yandex
-            // are unreachable.
-            val relatedJob = async {
-                soundCloudRelated(seed, fetchLimit, timeoutMs)
-            }
             val registryResults = sourceJobs.awaitAll().flatten()
-            val soundCloudSearchResults = soundCloudJob.await()
-            val soundCloudRelatedResults = relatedJob.await()
             val cleanedPrimary = registryResults
                 .filterNot { isUnwantedWaveUpload(it) }
                 // A source search by artist name can return rows credited to
@@ -349,11 +322,41 @@ object SourceRadio {
                     artist.isBlank() || TrackMatcher.sharesArtist(artist, candidate.artist)
                 }
                 .filterNot { RecordingIdentity.sameRecording(seed, it) }
-            val cleanedCloud = (soundCloudSearchResults + soundCloudRelatedResults)
-                .filterNot { isUnwantedWaveUpload(it) }
-                .filterNot { it.videoId == seed.videoId }
-                .filterNot { RecordingIdentity.sameRecording(seed, it) }
-            cleanedPrimary to cleanedCloud
+            // SoundCloud is playable natively but is not a playback source in
+            // SourceRegistry. It is only a fallback: ask it after the real
+            // sources answer so a healthy wave does not wait out a SoundCloud
+            // timeout, and keep its rows only when the lossless sources did
+            // not already answer enough.
+            if (cleanedPrimary.size >= limit) {
+                cleanedPrimary to emptyList()
+            } else {
+                val cleanedCloud = coroutineScope {
+                    val soundCloudJob = async {
+                        withTimeoutOrNull(timeoutMs) {
+                            runCatching {
+                                SoundCloudPlaylistImporter.search(query, fetchLimit)
+                                    .filterNot { it.aiTagged }
+                                    .mapIndexed { index, track -> track.toSearchSong(index) }
+                            }.onFailure {
+                                if (it is CancellationException) throw it
+                                TrackLog.d("Playa", "wave radio: SoundCloud failed: ${it.message}")
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    // SoundCloud's own related graph nominates neighbouring artists
+                    // rather than more uploads by the seed's act — the difference
+                    // between a one-artist list and a station when YouTube and Yandex
+                    // are unreachable.
+                    val relatedJob = async {
+                        soundCloudRelated(seed, fetchLimit, timeoutMs)
+                    }
+                    (soundCloudJob.await() + relatedJob.await())
+                        .filterNot { isUnwantedWaveUpload(it) }
+                        .filterNot { it.videoId == seed.videoId }
+                        .filterNot { RecordingIdentity.sameRecording(seed, it) }
+                }
+                cleanedPrimary to cleanedCloud
+            }
         }
         val primarySufficient = primaryRows.size >= limit
         val cloudCap = if (primaryRows.isEmpty()) cloudRows.size else {

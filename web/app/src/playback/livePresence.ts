@@ -40,6 +40,7 @@ export function startLivePresence(): () => void {
   let announced = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let generation = 0;
 
   const send = async (open: boolean) => {
     // Set before sending: a ping that times out may still have been counted, so it still needs a close.
@@ -60,26 +61,34 @@ export function startLivePresence(): () => void {
     }
   };
 
-  const loop = async () => {
+  const loop = async (gen: number) => {
+    if (gen !== generation) return;
     await send(true);
+    if (gen !== generation) return;
     const base = Math.min(Math.max(intervalSec, MIN_INTERVAL_SEC), MAX_INTERVAL_SEC) * 1000;
     // ±10%, so a release that opens many tabs at once spreads out.
-    timer = setTimeout(loop, base + (Math.random() * 0.2 - 0.1) * base);
+    timer = setTimeout(() => void loop(gen), base + (Math.random() * 0.2 - 0.1) * base);
   };
 
   const setOpen = (open: boolean) => {
+    generation++;
     clearTimeout(timer);
     clearTimeout(closeTimer);
     timer = closeTimer = undefined;
-    if (open) void loop();
+    if (open) {
+      const gen = generation;
+      void loop(gen);
+    }
     // A tab switch flickering is not a close.
     else if (announced) closeTimer = setTimeout(() => void send(false), CLOSE_DEBOUNCE_MS);
   };
 
   // Not tied to visibility: a background tab that is playing music is still listening.
   const onPageHide = () => {
+    generation++;
     clearTimeout(timer);
     clearTimeout(closeTimer);
+    timer = closeTimer = undefined;
     if (announced) void send(false);
   };
   const onPageShow = () => {

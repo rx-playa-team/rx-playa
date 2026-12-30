@@ -50,6 +50,9 @@ private object BackdropBlur : Transformation() {
         val small = Bitmap.createScaledBitmap(strip, WIDTH, height, true)
         val pixels = IntArray(WIDTH * height)
         small.getPixels(pixels, 0, WIDTH, 0, 0, WIDTH, height)
+        small.recycle()
+        if (strip !== software) strip.recycle()
+        if (software !== input) software.recycle()
         repeat(PASSES) {
             boxBlur(pixels, WIDTH, height, RADIUS, horizontal = true)
             boxBlur(pixels, WIDTH, height, RADIUS, horizontal = false)

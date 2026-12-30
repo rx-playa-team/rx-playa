@@ -102,7 +102,8 @@ object LyricsRepository {
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
     ): Result? {
         val key = cacheKey(videoId, durationMs, isrc, sources, order, prioritizeSyllableSync)
-        answers[key]?.let { cached ->
+        if (answers.containsKey(key)) {
+            val cached = answers[key]
             // A cached answer is still reported as this source's own: the picker
             // beside the words names whoever produced them, and "not fetched"
             // next to a full panel would be a lie about where they came from.
@@ -292,7 +293,13 @@ object LyricsRepository {
                 // If we already found a line-synced or better result, skip Genius completely
                 if (lineSynced != null && source == LyricsSource.GENIUS) continue
 
-                val found = runCatching { job.await() }.getOrNull() ?: continue
+                val found = try {
+                    job.await()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } ?: continue
                 if (found.lines.any { it.isWordSynced }) return@coroutineScope found
                 if (!prioritizeSyllableSync && found.lines.any { it.timeMs > 0 }) {
                     return@coroutineScope found

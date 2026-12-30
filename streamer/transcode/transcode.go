@@ -150,7 +150,11 @@ func Stream(ctx context.Context, path string, startSample uint64, cfg Config, w 
 		defer rs.Close()
 	}
 
-	preSkip := uint64(enc.Lookahead())
+	lookahead, err := enc.Lookahead()
+	if err != nil {
+		return fmt.Errorf("transcode: opus encoder: %w", err)
+	}
+	preSkip := uint64(lookahead)
 	ow := ogg.NewWriter(w, 0x5258504c) // "RXPL"
 	if err := ow.WritePacket(ogg.OpusHead(ch, uint16(preSkip), uint32(math.Round(inRate)), 0)); err != nil {
 		return err

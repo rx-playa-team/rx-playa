@@ -211,8 +211,15 @@ private class HapticDevice private constructor(
             instance?.let { return it }
             synchronized(this) {
                 if (probed) return instance
+                val device = try {
+                    probe(app)
+                } catch (_: Throwable) {
+                    // A throwing probe must not escape into a gesture callback,
+                    // and must not be latched as "no vibrator" forever.
+                    return null
+                }
                 probed = true
-                instance = probe(app)
+                instance = device
                 return instance
             }
         }

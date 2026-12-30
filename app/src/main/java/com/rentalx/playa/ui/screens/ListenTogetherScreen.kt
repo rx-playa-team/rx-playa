@@ -245,7 +245,7 @@ fun ListenTogetherScreen(
 
     // A link tap is already an explicit request to join. Signed-out users keep
     // the populated code while the sign-in page is open.
-    LaunchedEffect(inviteCode, inviteServer, signedIn) {
+    LaunchedEffect(inviteCode, inviteServer, signedIn, busy, customServer, state.code) {
         val code = inviteCode ?: return@LaunchedEffect
         if (!signedIn || busy) return@LaunchedEffect
 
@@ -1145,5 +1145,5 @@ private fun elapsed(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)
     val minutes = total / 60
     val seconds = total % 60
-    return "%d:%02d".format(minutes, seconds)
+    return "%d:%02d".format(java.util.Locale.ROOT, minutes, seconds)
 }

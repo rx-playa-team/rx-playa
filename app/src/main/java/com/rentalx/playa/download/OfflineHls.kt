@@ -47,9 +47,7 @@ internal object OfflineHls {
                     response.body?.string() ?: error("Empty HLS playlist")
                 }
             if (!playlist.startsWith("#EXTM3U")) error("Invalid HLS playlist")
-            if (playlist.contains("#EXT-X-KEY:") && !playlist.contains("METHOD=NONE")) {
-                error("Encrypted HLS cannot be saved")
-            }
+            if (playlistIsEncrypted(playlist)) error("Encrypted HLS cannot be saved")
             val fragments = offlineHlsFragments(playlist, url)
             if (fragments.isEmpty()) error("HLS playlist has no fragments")
             val localNames = linkedMapOf<String, String>()
@@ -79,6 +77,13 @@ internal object OfflineHls {
         }
     }
 }
+
+/** True when any EXT-X-KEY in the playlist names a real encryption method. */
+internal fun playlistIsEncrypted(playlist: String): Boolean =
+    playlist.lineSequence().any { rawLine ->
+        val line = rawLine.trimStart()
+        line.startsWith("#EXT-X-KEY:") && !line.contains("METHOD=NONE")
+    }
 
 /** One fragment a playlist names: as written in it, and as it must be fetched. */
 internal data class OfflineHlsFragment(val reference: String, val url: String)

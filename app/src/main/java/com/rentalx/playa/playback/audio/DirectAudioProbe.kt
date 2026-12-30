@@ -86,11 +86,7 @@ object DirectAudioProbe {
         channelCount: Int,
         activeDevice: AudioDeviceInfo?,
     ): DirectSupport {
-        val channelMask = if (channelCount == 1) {
-            AudioFormat.CHANNEL_OUT_MONO
-        } else {
-            AudioFormat.CHANNEL_OUT_STEREO
-        }
+        val channelMask = channelMaskFor(channelCount)
 
         val attributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -166,5 +162,14 @@ object DirectAudioProbe {
             directProfiles = directProfilesList,
             description = description,
         )
+    }
+
+    private fun channelMaskFor(channelCount: Int): Int = when (channelCount) {
+        1 -> AudioFormat.CHANNEL_OUT_MONO
+        3 -> AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_FRONT_CENTER
+        4 -> AudioFormat.CHANNEL_OUT_QUAD
+        6 -> AudioFormat.CHANNEL_OUT_5POINT1
+        8 -> AudioFormat.CHANNEL_OUT_7POINT1_SURROUND
+        else -> AudioFormat.CHANNEL_OUT_STEREO
     }
 }

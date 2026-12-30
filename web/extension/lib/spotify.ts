@@ -238,7 +238,10 @@ async function mint(): Promise<AccessToken> {
   const cookie = await browser.cookies.get({ url: `${WEB_PLAYER}/`, name: 'sp_dc' }).catch(() => null);
   if (!cookie?.value) throw new SpotifyAuthError('Not signed in to Spotify in this browser');
   if (Date.now() < retryAfter) throw new SpotifyAuthError('Spotify would not mint a token; trying again shortly');
-  spotifyRules ??= installSpotifyFetchRule();
+  spotifyRules ??= installSpotifyFetchRule().catch((error: unknown) => {
+    spotifyRules = null;
+    throw error;
+  });
   await spotifyRules;
   for (const force of [false, true]) {
     const player = await webPlayer(force);

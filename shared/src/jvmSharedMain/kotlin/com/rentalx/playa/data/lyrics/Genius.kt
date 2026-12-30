@@ -327,7 +327,7 @@ object Genius {
 
     private fun fetchHtml(url: String): String? = httpGet(url)
 
-    private val TITLE_SEPARATOR by lazy { Regex("""\s*[-–—:]\s*""") }
+    private val TITLE_SEPARATOR by lazy { Regex("""\s+[-–—:]\s+""") }
     private val DECORATIVE_CHARS by lazy { Regex("""[♪♫★☆【】《》「」~_]""") }
     private val PRODUCER_TAGS by lazy {
         Regex("""(?i)\b(?:prod(?:uced)?\.?(?:\s+by)?)\s+.*$""")

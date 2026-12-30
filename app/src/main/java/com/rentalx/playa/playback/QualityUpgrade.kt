@@ -9,6 +9,7 @@ import com.rentalx.playa.data.sources.SourceStream
 import com.rentalx.playa.data.sources.StreamFormat
 import com.rentalx.playa.data.sources.StreamRequest
 import com.rentalx.playa.data.sources.TrackMatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import java.util.concurrent.ConcurrentHashMap
 
@@ -475,7 +476,13 @@ object QualityUpgrade {
             // difference was a 189-second cut swapped into a 163-second song,
             // which played for five seconds of silence and was then put back.
             waiting.inFlight?.let { lookup ->
-                val late = runCatching { lookup.await() }.getOrNull()
+                val late = try {
+                    lookup.await()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
                 val slack = SourceResolver.upgradeSlackSec()
                 val sameLength = late != null &&
                     SourceResolver.sameRecordingAs(late.durationSec, effectiveDurationSec, slack)

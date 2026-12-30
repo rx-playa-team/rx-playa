@@ -100,13 +100,23 @@ async function capture(rel, url, init = {}) {
     return { res, text, json: () => JSON.parse(stripGuard(text)) };
   } catch (err) {
     const before = previous.get(rel);
+    const redactedUrl = url.replace(/key=[^&]+/, 'key=…').replace(/(highlight=[^&]*)/, 'hash=…');
     entry = isGood(before)
       ? { ...before, lastFailure: { error: String(err), at: new Date().toISOString() } }
-      : { file: rel, url, error: String(err), ms: Date.now() - started };
+      : { file: rel, url: redactedUrl.replace(/(token|secret|sig|hash)=[^&]+/gi, '$1=…'), error: String(err), ms: Date.now() - started };
     console.log(`ERR ${rel}: ${err}`);
     return null;
   } finally {
     index.push(entry);
+  }
+}
+
+/** JSON from a capture result, or null when the body was not valid JSON. */
+function safeJson(result) {
+  try {
+    return result?.json() ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -157,7 +167,7 @@ async function innertube() {
     });
 
   const homeRes = await post('innertube/browse-home.json', 'browse', { browseId: 'FEmusic_home' });
-  visitorData = homeRes ? findValue(homeRes.json(), 'visitorData') : undefined;
+  visitorData = homeRes ? findValue(safeJson(homeRes), 'visitorData') : undefined;
 
   await post('innertube/browse-explore.json', 'browse', { browseId: 'FEmusic_explore' });
   await post('innertube/browse-new-releases.json', 'browse', { browseId: 'FEmusic_new_releases' });
@@ -169,9 +179,10 @@ async function innertube() {
   await post('innertube/search-songs.json', 'search', { query: 'radiohead let down', params: 'EgWKAQIIAWoKEAkQChAFEAMQBA==' });
   const albums = await post('innertube/search-albums.json', 'search', { query: 'ok computer radiohead', params: 'EgWKAQIYAWoKEAkQChAFEAMQBA==' });
 
-  const s = search?.json();
+  const s = safeJson(search);
   const artistId = s && findValue(s, 'browseId', (v) => v.startsWith('UC'));
-  const albumId = albums && findValue(albums.json(), 'browseId', (v) => v.startsWith('MPREb_'));
+  const albumsJson = safeJson(albums);
+  const albumId = albumsJson && findValue(albumsJson, 'browseId', (v) => v.startsWith('MPREb_'));
   const playlistId = s && findValue(s, 'browseId', (v) => v.startsWith('VL'));
   const videoId = s && findValue(s, 'videoId');
 
@@ -185,7 +196,7 @@ async function innertube() {
       playlistId: `RDAMVM${videoId}`,
       isAudioOnly: true,
     });
-    const lyricsBrowseId = next && findValue(next.json(), 'browseId', (v) => v.startsWith('MPLYt'));
+    const lyricsBrowseId = next && findValue(safeJson(next), 'browseId', (v) => v.startsWith('MPLYt'));
     if (lyricsBrowseId) await post('lyrics/youtube-music-lyrics-tab.json', 'browse', { browseId: lyricsBrowseId });
 
     // Anonymous WEB_REMIX player without a PO token: records what the server
@@ -211,11 +222,11 @@ async function lyrics() {
     track: t.title, artist: t.artist, album: t.album, duration: t.durationSec,
   }), { headers: json });
   let isrc = null;
-  try { isrc = findValue(bini?.json(), 'isrc'); } catch { /* not JSON */ }
+  try { isrc = findValue(bini && bini.json(), 'isrc'); } catch { /* not JSON */ }
 
   // 1. lrc.red: search, then the TTML document by ISRC.
   const red = await capture('lyrics/lrc-red-search.json', q('https://lrc.red/search.json', { q: `${t.title} ${t.artist}` }), { headers: json });
-  try { isrc ??= findValue(red?.json(), 'isrc'); } catch { /* not JSON */ }
+  try { isrc ??= findValue(red && red.json(), 'isrc'); } catch { /* not JSON */ }
   if (isrc) await capture('lyrics/lrc-red-document.ttml', `https://lrc.red/s/${isrc}.ttml`);
 
   // 3–4. BetterLyrics, Apple and QQ (Portato).
@@ -311,13 +322,17 @@ async function spotify() {
   // searchTracks lives in the search route's chunk, loaded on demand: its file is named by chunk id.
   const searchId = js.match(/(\d+):"xpui-routes-search"/)?.[1];
   let searchJs = '';
-  for (const [, part] of js.matchAll(new RegExp(`\\b${searchId}:"([0-9a-f]{8})"`, 'g'))) {
-    const res = await fetch(`https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-search.${part}.js`, { headers: { 'User-Agent': UA } });
-    if (res.ok) { searchJs = await res.text(); break; }
+  if (searchId) {
+    for (const [, part] of js.matchAll(new RegExp(`\\b${searchId}:"([0-9a-f]{8})"`, 'g'))) {
+      const res = await fetch(`https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-search.${part}.js`, { headers: { 'User-Agent': UA } });
+      if (res.ok) { searchJs = await res.text(); break; }
+    }
   }
   const hash = (op) => (js + searchJs).match(new RegExp(`"${op}","query","([0-9a-f]{64})"`))?.[1];
   const hashes = Object.fromEntries(['libraryV3', 'fetchPlaylist', 'fetchLibraryTracks', 'canvas', 'searchTracks'].map((op) => [op, hash(op)]));
-  const config = JSON.parse(Buffer.from(html.match(/<script id="appServerConfig" type="text\/plain">([^<]+)</)[1], 'base64').toString());
+  const configMatch = html.match(/<script id="appServerConfig" type="text\/plain">([^<]+)</);
+  if (!configMatch || !secrets.length) return console.log('ERR spotify: could not read appServerConfig/secrets from open.spotify.com');
+  const config = JSON.parse(Buffer.from(configMatch[1], 'base64').toString());
   await save('spotify/web-player.json', JSON.stringify({ bundle, clientVersion: config.clientVersion, secretVersions: secrets.map((s) => s.version), hashes }, null, 2));
   console.log(`spotify: secrets v${secrets.map((s) => s.version).join(',')}; hashes`, hashes);
 
@@ -330,8 +345,8 @@ async function spotify() {
   const totp = String(((mac.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
   const token = await fetch(`https://open.spotify.com/api/token?${new URLSearchParams({ reason: 'init', productType: 'web-player', totp, totpServer: totp, totpVer: String(secrets[0].version) })}`, {
     headers: { 'User-Agent': UA, Referer: 'https://open.spotify.com/', 'App-Platform': 'WebPlayer' },
-  }).then((r) => r.json());
-  if (!token.accessToken) return console.log('ERR spotify: /api/token minted nothing', Object.keys(token));
+  }).then((r) => r.json()).catch(() => null);
+  if (!token?.accessToken) return console.log('ERR spotify: /api/token minted nothing');
   console.log(`spotify: anonymous token minted (isAnonymous=${token.isAnonymous})`);
   const client = await fetch('https://clienttoken.spotify.com/v1/clienttoken', {
     method: 'POST',
@@ -339,7 +354,7 @@ async function spotify() {
     body: JSON.stringify({ client_data: { client_version: config.clientVersion, client_id: token.clientId, js_sdk_data: {
       device_brand: 'unknown', device_model: 'unknown', os: 'windows', os_version: 'NT 10.0', device_id: crypto.randomUUID().replaceAll('-', ''), device_type: 'computer',
     } } }),
-  }).then((r) => r.json());
+  }).then((r) => r.json()).catch(() => ({}));
   const headers = {
     Authorization: `Bearer ${token.accessToken}`,
     ...(client.granted_token?.token && { 'Client-Token': client.granted_token.token }),

@@ -1,18 +1,23 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -99,9 +104,17 @@ func main() {
 		WriteTimeout:      20 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if err := server.ListenAndServe(); err != nil {
-		log.Fatalf("Server stopped: %v", err)
-	}
+	shutdown := make(chan os.Signal, 1)
+	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Server stopped: %v", err)
+		}
+	}()
+	<-shutdown
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = server.Shutdown(ctx)
 }
 
 func corsMiddleware(next http.Handler) http.Handler {
@@ -160,8 +173,17 @@ func (l *ipRateLimiter) Allow(ip string) bool {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	// Expired entries are also reset on lookup below, so a full sweep only needs
-	// to run about once a second, or when the table is full and needs the room.
+	entry, known := l.entries[ip]
+	if known && now.Sub(entry.started) < l.window {
+		if entry.count >= l.limit {
+			return false
+		}
+		entry.count++
+		l.entries[ip] = entry
+		return true
+	}
+	// Only unknown or expired IPs reach the sweep; a flooded table must not make
+	// every request from an already-known IP walk the whole map.
 	if now.Sub(l.swept) >= time.Second || (l.maxKeys > 0 && len(l.entries) >= l.maxKeys) {
 		for key, entry := range l.entries {
 			if now.Sub(entry.started) >= l.window {
@@ -170,19 +192,10 @@ func (l *ipRateLimiter) Allow(ip string) bool {
 		}
 		l.swept = now
 	}
-	entry := l.entries[ip]
-	if entry.started.IsZero() || now.Sub(entry.started) >= l.window {
-		if entry.started.IsZero() && l.maxKeys > 0 && len(l.entries) >= l.maxKeys {
-			return false
-		}
-		l.entries[ip] = ipRateEntry{started: now, count: 1}
-		return true
-	}
-	if entry.count >= l.limit {
+	if !known && l.maxKeys > 0 && len(l.entries) >= l.maxKeys {
 		return false
 	}
-	entry.count++
-	l.entries[ip] = entry
+	l.entries[ip] = ipRateEntry{started: now, count: 1}
 	return true
 }
 
@@ -393,7 +406,7 @@ func handleCreateParty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	maxMembers := 5
+	maxMembers := config.MaxMembers
 	if req.MaxMembers != nil {
 		maxMembers = *req.MaxMembers
 	}
@@ -926,7 +939,17 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(config.WebSocketMaxBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(time.Duration(config.ConnectionIdleMs) * time.Millisecond))
 
+	// Re-check membership after the upgrade: the party may have expired or the
+	// member may have been kicked while the handshake was in flight. Without
+	// this the socket would stay in the hub forever and receive broadcasts
+	// while every frame it sent was silently dropped.
 	p.Lock()
+	member, err = p.Authenticate(token)
+	if err != nil {
+		p.Unlock()
+		_ = conn.Close()
+		return
+	}
 	p.MarkConnected(member, true)
 	p.Unlock()
 
@@ -1019,7 +1042,7 @@ func handleSocketFrame(p *party.Party, member *party.Member, sc *hub.SafeConn, f
 		if posNum, ok := frame["positionMs"].(float64); ok && p.Playback.IsPlaying {
 			drift := int64(posNum) - p.Playback.PositionAt(clock.NowMs())
 			if drift > 1500 || drift < -1500 {
-				log.Printf("party %s: %s drifted %dms", p.Code, member.DisplayName, drift)
+				log.Printf("party %s: %q drifted %dms", p.Code, member.DisplayName, drift)
 			}
 		}
 
@@ -1081,6 +1104,16 @@ func handleSocketFrame(p *party.Party, member *party.Member, sc *hub.SafeConn, f
 	}
 }
 
+func clampTimelineMs(value float64) int64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
+		return 0
+	}
+	if value > float64(party.MaxTimelineMs) {
+		return party.MaxTimelineMs
+	}
+	return int64(value)
+}
+
 func applyControl(p *party.Party, member *party.Member, action string, frame map[string]interface{}) (bool, string, string, string) {
 	// Enforced here rather than left to the clients. An app that hides its own
 	// next button is a courtesy; this is what actually stops a listener's
@@ -1092,7 +1125,7 @@ func applyControl(p *party.Party, member *party.Member, action string, frame map
 
 	var posPtr *int64
 	if pos, ok := frame["positionMs"].(float64); ok {
-		pVal := int64(pos)
+		pVal := clampTimelineMs(pos)
 		posPtr = &pVal
 	}
 
@@ -1384,7 +1417,6 @@ func startHeartbeatTicker() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		now := clock.NowMs()
 		for _, p := range store.All() {
 			if len(hubInst.MembersOnline(p.Code)) > 0 {
 				p.Lock()
@@ -1394,7 +1426,7 @@ func startHeartbeatTicker() {
 			}
 		}
 
-		changed := store.Sweep(now)
+		changed := store.Sweep(clock.NowMs())
 		for _, p := range changed {
 			p.Lock()
 			mf := membersFrame(p)

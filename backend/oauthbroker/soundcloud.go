@@ -1,6 +1,7 @@
 package oauthbroker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,8 +41,15 @@ func NewSoundCloud(clientID, clientSecret, redirectURI string) *SoundCloud {
 		ClientID:     strings.TrimSpace(clientID),
 		ClientSecret: strings.TrimSpace(clientSecret),
 		RedirectURI:  strings.TrimSpace(redirectURI),
-		HTTP:         &http.Client{Timeout: 15 * time.Second},
-		TokenURL:     "https://secure.soundcloud.com/oauth/token",
+		HTTP: &http.Client{
+			Timeout: 15 * time.Second,
+			// The token endpoint must answer directly. Following a redirect
+			// with a 307/308 would re-POST the client secret to another host.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		TokenURL: "https://secure.soundcloud.com/oauth/token",
 	}
 }
 
@@ -72,7 +80,7 @@ func (s *SoundCloud) Exchange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_oauth_request", "Invalid authorization code or PKCE verifier.")
 		return
 	}
-	s.forwardToken(w, url.Values{
+	s.forwardToken(r.Context(), w, url.Values{
 		"grant_type":    {"authorization_code"},
 		"client_id":     {s.ClientID},
 		"client_secret": {s.ClientSecret},
@@ -95,7 +103,7 @@ func (s *SoundCloud) Refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_refresh_token", "Invalid refresh token.")
 		return
 	}
-	s.forwardToken(w, url.Values{
+	s.forwardToken(r.Context(), w, url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {s.ClientID},
 		"client_secret": {s.ClientSecret},
@@ -111,8 +119,8 @@ func (s *SoundCloud) requireConfigured(w http.ResponseWriter) bool {
 	return false
 }
 
-func (s *SoundCloud) forwardToken(w http.ResponseWriter, values url.Values) {
-	request, err := http.NewRequest(http.MethodPost, s.TokenURL, strings.NewReader(values.Encode()))
+func (s *SoundCloud) forwardToken(ctx context.Context, w http.ResponseWriter, values url.Values) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.TokenURL, strings.NewReader(values.Encode()))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "oauth_upstream_failed", "Could not contact SoundCloud.")
 		return
@@ -165,7 +173,12 @@ func decode(w http.ResponseWriter, r *http.Request, value interface{}) bool {
 	defer r.Body.Close()
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(value); err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "invalid_json", "Malformed JSON body.")
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Request body is too large.")
+		} else {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_json", "Malformed JSON body.")
+		}
 		return false
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {

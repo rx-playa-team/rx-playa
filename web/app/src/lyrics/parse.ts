@@ -97,6 +97,7 @@ function collect(node: Node, out: Piece[], backing: Piece[]): void {
 function mergeIntoWords(pieces: Piece[]): LyricWord[] {
   const words: LyricWord[] = [];
   let current = '';
+  let pending = '';
   let syllables: LyricSyllable[] = [];
   let start = 0;
   let end = 0;
@@ -105,17 +106,27 @@ function mergeIntoWords(pieces: Piece[]): LyricWord[] {
     const text = current.trim();
     current = '';
     if (text && timed) words.push({ startMs: start, endMs: end, text, syllables: normalizedSyllables(syllables, text.length) });
+    else if (text) pending = pending ? `${pending} ${text}` : text;
     syllables = [];
     timed = false;
   };
   for (const piece of pieces) {
     if (piece.kind === 'text') {
       if (!piece.text.trim()) flush();
-      else if (timed) current += piece.text;
+      else {
+        if (/^\s/.test(piece.text) && current) flush();
+        current += piece.text;
+        if (/\s$/.test(piece.text)) flush();
+      }
       continue;
     }
     if (!piece.text.trim()) continue;
     if (/^\s/.test(piece.text)) flush();
+    if (!timed && pending) {
+      current = current ? `${pending} ${current.trim()}` : pending;
+      pending = '';
+    }
+    if (!timed) start = piece.start;
     if (!current) start = piece.start;
     const from = current.length;
     current += piece.text.trim();

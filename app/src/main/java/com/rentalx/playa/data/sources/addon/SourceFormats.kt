@@ -126,7 +126,12 @@ object SourceFormats {
 
         // Nothing readable was published. Ask the endpoints instead — this is
         // the pass that lets an addon with no manifest be added at all.
-        val probed = AddonClient(base).probeSearch()
+        val client = AddonClient(base)
+        val probed = try {
+            client.probeSearch()
+        } finally {
+            client.clear()
+        }
         if (probed.isSuccess) {
             TrackLog.d(TAG, "identify(${AddonClient.redact(base)}) — no manifest, but /search answered")
             return@withContext Result.success(
