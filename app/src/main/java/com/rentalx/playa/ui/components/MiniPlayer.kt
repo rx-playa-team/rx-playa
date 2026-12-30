@@ -414,7 +414,7 @@ fun MiniPlayer(
                 when {
                     material3 -> Modifier.background(MaterialTheme.colorScheme.surfaceContainer)
                     reduceDynamicBlur -> Modifier.background(MaterialTheme.colorScheme.surface)
-                    LocalLiquidGlassEnabled.current && isGlassSupported() ->
+                    LocalLiquidGlassEnabled.current ->
                         Modifier.liquidGlass(shape)
                     else -> Modifier.optimizedHazeEffect(
                         state = hazeState,

@@ -597,9 +597,15 @@ object AudioCache {
         if (AppSettings.offlineMode.value) return true
         if (!::appContext.isInitialized) return false
         val connectivity = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
-        val capabilities = runCatching { connectivity.getNetworkCapabilities(connectivity.activeNetwork) }
-            .getOrNull()
-        return capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
+        val network = connectivity.activeNetwork ?: return true
+        val capabilities = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+            ?: return false
+        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        // A VPN (or a local proxy app) can own the default network without the
+        // INTERNET flag while traffic still flows. Calling that offline took
+        // search to the downloads-only answer and blocked sign-ins on a phone
+        // that had internet (#88); let the request itself decide.
+        return !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
     /**

@@ -165,11 +165,15 @@ private const val DARK_INDICATOR_OPACITY = 0.14f
  *
  * This keeps the same translucent tint, directional rim and hairline as
  * [liquidGlass], with zero backdrop capture, blur, lens refraction or FBOs.
- * When Liquid Glass is disabled or unsupported, [fallbackColor] preserves the
- * control's filled appearance.
+ * When Liquid Glass is disabled, [fallbackColor] preserves the control's filled
+ * appearance; the FALLBACK tier (Android 9, weak GPUs, matte mode) keeps the
+ * frosted translucent fill without the offscreen passes (#83).
  */
 private val DefaultGlassHighlight: () -> Highlight = { Highlight.Default }
 private val DefaultGlassShadow: () -> Shadow = { Shadow.Default }
+
+/** Rim strength the degraded (no-backdrop) glass draws its highlight at. */
+private const val FALLBACK_RIM_ALPHA_SCALE = 0.65f
 
 @Composable
 fun Modifier.lightweightLiquidGlass(
@@ -177,7 +181,8 @@ fun Modifier.lightweightLiquidGlass(
     fallbackColor: Color,
 ): Modifier {
     val tier = LocalGlassTier.current
-    val useGlass = LocalLiquidGlassEnabled.current && tier != GlassTier.FALLBACK
+    val useGlass = LocalLiquidGlassEnabled.current
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFFAFAFA)
     } else {
@@ -187,7 +192,13 @@ fun Modifier.lightweightLiquidGlass(
     return clip(shape)
         .background(
             color = if (useGlass) {
-                glassTint.copy(alpha = if (tier == GlassTier.FULL) LIGHTWEIGHT_FULL_OPACITY else LIGHTWEIGHT_LITE_OPACITY)
+                glassTint.copy(
+                    alpha = when (tier) {
+                        GlassTier.FULL -> LIGHTWEIGHT_FULL_OPACITY
+                        GlassTier.LITE -> LIGHTWEIGHT_LITE_OPACITY
+                        GlassTier.FALLBACK -> FALLBACK_SURFACE_OPACITY
+                    },
+                )
             } else {
                 fallbackColor
             },
@@ -202,7 +213,11 @@ fun Modifier.lightweightLiquidGlass(
                         highlight = DefaultGlassHighlight,
                     )
                 }
-                useGlass -> Modifier.glassSpecularRim(shape)
+                useGlass && !reduceDynamicBlur ->
+                    Modifier.glassSpecularRim(
+                        shape,
+                        alphaScale = if (tier == GlassTier.LITE) 1f else FALLBACK_RIM_ALPHA_SCALE,
+                    )
                 else -> Modifier
             },
         )
@@ -216,7 +231,8 @@ fun Modifier.lightweightLiquidGlass(
 @Composable
 fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
     val tier = LocalGlassTier.current
-    if (!LocalLiquidGlassEnabled.current || tier == GlassTier.FALLBACK) return this
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    if (!LocalLiquidGlassEnabled.current || reduceDynamicBlur) return this
     return if (tier == GlassTier.FULL) {
         val shapeProvider = remember(shape) { ShapeProvider({ shape }, shape) }
         then(
@@ -225,8 +241,10 @@ fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
                 highlight = DefaultGlassHighlight,
             ),
         )
-    } else {
+    } else if (tier == GlassTier.LITE) {
         glassSpecularRim(shape)
+    } else {
+        glassSpecularRim(shape, alphaScale = FALLBACK_RIM_ALPHA_SCALE)
     }
 }
 
@@ -249,12 +267,21 @@ fun Modifier.liquidGlass(
     val themeTint = if (isLight) Color(0xFFFAFAFA) else Color(0xFF121212)
 
     if (!glassEnabled || reduceDynamicBlur || tier == GlassTier.FALLBACK || !isGlassSupported()) {
-        val fallbackTint = surfaceTint ?: themeTint.copy(alpha = FALLBACK_SURFACE_OPACITY)
+        // Solid under "reduce dynamic blur" and with the glass off; the
+        // FALLBACK tier is the frosted surface the glass degrades to (#83).
+        val fallbackTint = surfaceTint ?: if (reduceDynamicBlur || !glassEnabled) {
+            themeTint
+        } else {
+            themeTint.copy(alpha = FALLBACK_SURFACE_OPACITY)
+        }
         return clip(shape)
             .background(fallbackTint, shape)
             .then(
-                if (glassEnabled && !reduceDynamicBlur) Modifier.glassSpecularRim(shape, alphaScale = 0.65f)
-                else Modifier,
+                if (glassEnabled && !reduceDynamicBlur) {
+                    Modifier.glassSpecularRim(shape, alphaScale = FALLBACK_RIM_ALPHA_SCALE)
+                } else {
+                    Modifier
+                },
             )
             .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
     }

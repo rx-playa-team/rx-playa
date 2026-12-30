@@ -661,18 +661,29 @@ object YtMusicRepository {
             // background, so a liked track past the first page still reads as
             // liked without holding this page open behind the whole list —
             // see [syncLikedMusic] and MainViewModel's fetchLibrary.
-            val liked = async { browseSongs(LIKED_MUSIC).getOrNull() }
-            val added = async { runCatching { songsPaged(LIBRARY_SONGS) }.getOrDefault(emptyList()) }
+            val liked = async { browseSongs(LIKED_MUSIC) }
+            val added = async { runCatching { songsPaged(LIBRARY_SONGS) } }
             val shelves = LIBRARY_FEEDS
                 .map { (title, browseId) ->
                     async {
-                        HomeShelf(title, runCatching { libraryItemsPaged(browseId) }.getOrDefault(emptyList()))
+                        title to runCatching { libraryItemsPaged(browseId) }
                     }
                 }
                 .awaitAll()
-                .filter { it.items.isNotEmpty() }
 
-            val likedPage = liked.await()
+            val likedResult = liked.await()
+            val addedResult = added.await()
+            // Every feed failed: that is not an empty library, and saying it
+            // was sent listeners to retry against a wall without the reason
+            // (#111). One feed answering (even with nothing in it) is enough
+            // to know the account works, so only a total failure is raised.
+            val failures = listOfNotNull(
+                likedResult.exceptionOrNull(),
+                addedResult.exceptionOrNull(),
+            ) + shelves.mapNotNull { it.second.exceptionOrNull() }
+            if (failures.size == LIBRARY_FEEDS.size + 2) throw failures.first()
+
+            val likedPage = likedResult.getOrNull()
             val likedSongs = likedPage?.songs.orEmpty()
             val likedIds = likedSongs.mapTo(HashSet()) { it.videoId }
             LikeState.seedLiked(likedIds)
@@ -681,8 +692,11 @@ object YtMusicRepository {
                 // Thumbs-up'd tracks are also in the library feed; only what
                 // the "Liked Music" list doesn't already cover is worth a
                 // second section.
-                librarySongs = added.await().filterNot { it.videoId in likedIds },
-                shelves = shelves,
+                librarySongs = addedResult.getOrDefault(emptyList()).filterNot { it.videoId in likedIds },
+                shelves = shelves.mapNotNull { (title, result) ->
+                    val items = result.getOrNull().orEmpty()
+                    HomeShelf(title, items).takeIf { items.isNotEmpty() }
+                },
                 likedContinuation = likedPage?.continuation,
             )
         }

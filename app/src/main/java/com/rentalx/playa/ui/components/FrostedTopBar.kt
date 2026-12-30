@@ -192,7 +192,7 @@ fun FrostedTopBar(
     val material3 = com.rentalx.playa.ui.theme.LocalMaterial3StyleEnabled.current
     val useFloatingChrome = !material3 && (
         artworkPageChrome ||
-            (LocalLiquidGlassEnabled.current && isGlassSupported()) ||
+            (LocalLiquidGlassEnabled.current) ||
             LocalNothingStyleEnabled.current
         )
     val dividerColor by animateColorAsState(
@@ -367,7 +367,7 @@ private fun ArtworkPageBackButton(
 ) {
     val shape = CircleShape
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val useLiquidGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     val nothing = LocalNothingStyleEnabled.current
     val contentColor = when {
         nothing -> MaterialTheme.colorScheme.onSurface
@@ -466,7 +466,7 @@ private fun AccessoryPill(
     content: @Composable () -> Unit,
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val glass = floating && LocalLiquidGlassEnabled.current && isGlassSupported() && !reduceDynamicBlur
+    val glass = floating && LocalLiquidGlassEnabled.current && !reduceDynamicBlur
     val shape = remember { RoundedCornerShape(percent = 50) }
     Box(
         modifier = Modifier
@@ -533,7 +533,7 @@ private fun artworkPageSurface(
 ): Modifier {
     val container = MaterialTheme.colorScheme.surface
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val useLiquidGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     val nothing = LocalNothingStyleEnabled.current
     val effectiveShape = if (nothing) NothingPanelShape else shape
 

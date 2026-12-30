@@ -688,7 +688,12 @@ class MainActivity : AppCompatActivity() {
                 val appBackdrop = rememberLayerBackdrop(onDraw = paintBackdrop)
                 CompositionLocalProvider(
                     LocalOverscrollFactory provides iosOverscrollFactory,
-                    LocalLiquidGlassEnabled provides (liquidGlass && com.rentalx.playa.ui.components.isGlassSupported()),
+                    // Not gated on isGlassSupported(): on API < 31 the tier
+                    // resolves to FALLBACK, which is a frosted translucent
+                    // surface with no offscreen passes — the glass the switch
+                    // promises on Android 9 too (#83). Components that need a
+                    // real backdrop still ask isGlassSupported() themselves.
+                    LocalLiquidGlassEnabled provides liquidGlass,
                     com.rentalx.playa.ui.components.LocalGlassTier provides glassTier,
                     LocalAppBackdrop provides appBackdrop,
                 ) {
@@ -5029,8 +5034,21 @@ private fun PlayaApp(
                     // them redraws the page under the glass, for nobody.
                     Box(Modifier.fillMaxSize()) {
                         CompositionLocalProvider(LocalPlayingBarsMotion provides barsMotion) {
-                            if (isPreview || destination is AppDestination.Tab) {
+                            if (destination is AppDestination.Tab) {
                                 pageContent()
+                            } else if (isPreview) {
+                                // The preview stands in for the page the listener is
+                                // swiping back to, so it has to show it where they left
+                                // it: a settings section's scroll offset is saveable
+                                // state, and drawing it bare restarted every preview at
+                                // the top. Skipped when the same page is still in the
+                                // live tree (a back gesture during a push animation),
+                                // since one key cannot sit in the holder twice.
+                                if (key in composedPageKeys) {
+                                    pageContent()
+                                } else {
+                                    pageStates.SaveableStateProvider(key, pageContent)
+                                }
                             } else {
                                 val pageKey = key
                                 DisposableEffect(pageKey) {
