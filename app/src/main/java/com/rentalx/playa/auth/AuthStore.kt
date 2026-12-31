@@ -255,6 +255,32 @@ class AuthStore(context: Context) {
         BrowserSession.clearGoogleCookies()
     }
 
+    /**
+     * Everything in the credential store, for a full backup.
+     *
+     * Unlike the regular backup, this includes cookies and tokens; the file
+     * is plaintext and must be treated as a password by whoever holds it.
+     */
+    fun exportAll(): Map<String, Any?> = prefs.all
+
+    /** Replaces the credential store from a full backup. */
+    fun importAll(values: Map<String, Any?>) {
+        prefs.edit().apply {
+            clear()
+            values.forEach { (key, value) ->
+                when (value) {
+                    is String -> putString(key, value)
+                    is Boolean -> putBoolean(key, value)
+                    is Int -> putInt(key, value)
+                    is Long -> putLong(key, value)
+                    is Float -> putFloat(key, value)
+                    is Set<*> -> putStringSet(key, value.filterIsInstance<String>().toSet())
+                    else -> Unit
+                }
+            }
+        }.apply()
+    }
+
     companion object {
         /**
          * Whether a cookie header carries a secret Innertube requests can be

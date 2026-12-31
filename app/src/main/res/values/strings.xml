@@ -308,6 +308,11 @@
     <string name="work_out_genres">Work out genres</string>
     <string name="export_data">Export data</string>
     <string name="export_data_subtitle">Settings and listening history, as one JSON file</string>
+    <string name="full_export_data" translatable="false">Full backup (with accounts)</string>
+    <string name="full_export_data_subtitle" translatable="false">Settings, history, keys and account sessions — plaintext, keep private</string>
+    <string name="full_export_confirm_title" translatable="false">Export accounts too?</string>
+    <string name="full_export_warning" translatable="false">The file will contain your YouTube, Discord, Yandex, SoundCloud, VK and scrobbler credentials in plain text. Anyone with the file can sign in as you. Store and send it only privately.</string>
+    <string name="full_export_action" translatable="false">Export</string>
     <string name="import_data">Import data</string>
     <string name="import_data_subtitle">Replaces the settings and history on this device</string>
     <string name="import_backup_title">Import a backup?</string>
@@ -1593,4 +1598,27 @@
     <string name="ai_artist_blocklist_subtitle" translatable="false">Hidden from home and waves</string>
     <string name="ai_artist_blocklist_hint" translatable="false">One artist per line</string>
     <string name="ai_artist_blocklist_placeholder" translatable="false">Artist name</string>
+    <string name="settings_author_caption" translatable="false">APP AUTHOR</string>
+    <string name="settings_author_name" translatable="false">RentalX</string>
+    <string name="settings_author_handle" translatable="false">@rentalx-wifi</string>
+    <string name="settings_author_open" translatable="false">Open the author GitHub profile</string>
+    <string name="settings_author_contact_github" translatable="false">GitHub</string>
+    <string name="settings_author_contact_github_value" translatable="false">@rentalx-wifi</string>
+    <string name="settings_author_contact_telegram" translatable="false">Telegram</string>
+    <string name="settings_author_contact_telegram_value" translatable="false">@rentalx_wifi</string>
+    <string name="settings_author_contact_email" translatable="false">Email</string>
+    <string name="settings_author_contact_email_value" translatable="false">rentalx@proton.me</string>
+    <string name="settings_author_contact_discord" translatable="false">Discord</string>
+    <string name="settings_author_contact_discord_value" translatable="false">rentalx</string>
+    <string name="settings_author_discord_copied" translatable="false">Discord copied: %1$s</string>
+    <string name="settings_author_support" translatable="false">Support the author</string>
+    <string name="settings_author_supporter_badge" translatable="false">Supporter</string>
+    <string name="settings_author_key_row" translatable="false">I have a key</string>
+    <string name="settings_author_key_title" translatable="false">Supporter key</string>
+    <string name="settings_author_key_description" translatable="false">Enter the key you received after supporting the author.</string>
+    <string name="settings_author_key_hint" translatable="false">XXXX-XXXX-XXXX-XXXX</string>
+    <string name="settings_author_key_activate" translatable="false">Activate</string>
+    <string name="settings_author_key_invalid" translatable="false">Key not found or typed incorrectly</string>
+    <string name="settings_author_key_success" translatable="false">Supporter badge activated</string>
+    <string name="settings_author_thanks" translatable="false">Thank you for supporting the author!</string>
 </resources>

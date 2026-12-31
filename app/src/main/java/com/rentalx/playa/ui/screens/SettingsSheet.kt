@@ -90,6 +90,8 @@ fun SettingsScreen(
     var exportStatus by remember { mutableStateOf<String?>(null) }
     var importStatus by remember { mutableStateOf<String?>(null) }
     var confirmImport by remember { mutableStateOf(false) }
+    var confirmFullExport by remember { mutableStateOf(false) }
+    var exportFull by remember { mutableStateOf(false) }
     var confirmClearSongCache by remember { mutableStateOf(false) }
     var downloadFolderStatus by remember { mutableStateOf<String?>(null) }
     var downloadFolderUsedBytes by remember { mutableStateOf<Long?>(null) }
@@ -132,9 +134,14 @@ fun SettingsScreen(
     val exportPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { target ->
-        if (target == null) return@rememberLauncherForActivityResult
+        if (target == null) {
+            exportFull = false
+            return@rememberLauncherForActivityResult
+        }
+        val full = exportFull
+        exportFull = false
         scope.launch {
-            exportStatus = Backup.exportTo(context, target).fold(
+            exportStatus = Backup.exportTo(context, target, includeAccounts = full).fold(
                 onSuccess = { months ->
                     context.getString(R.string.export_succeeded, context.countOfMonths(months))
                 },
@@ -269,7 +276,11 @@ fun SettingsScreen(
                         exportStatus = exportStatus,
                         importStatus = importStatus,
                         onAppLanguage = onAppLanguage,
-                        onExportBackup = { exportPicker.launch(Backup.suggestedName()) },
+                        onExportBackup = {
+                            exportFull = false
+                            exportPicker.launch(Backup.suggestedName())
+                        },
+                        onExportFullBackup = { confirmFullExport = true },
                         onRequestImportBackup = { confirmImport = true },
                     )
                     if (!search.anyMatch) {
@@ -350,7 +361,11 @@ fun SettingsScreen(
                         exportStatus = exportStatus,
                         importStatus = importStatus,
                         onAppLanguage = onAppLanguage,
-                        onExportBackup = { exportPicker.launch(Backup.suggestedName()) },
+                        onExportBackup = {
+                            exportFull = false
+                            exportPicker.launch(Backup.suggestedName())
+                        },
+                        onExportFullBackup = { confirmFullExport = true },
                         onRequestImportBackup = { confirmImport = true },
                     )
                 }
@@ -358,6 +373,7 @@ fun SettingsScreen(
         }
 
         if (section == null && searchQuery.isBlank()) {
+            item(key = "settings_author") { AuthorCard() }
             item(key = "settings_colophon") {
                 Text(
                     text = "RX Playa $version\nYouTube Music & Listen Together",
@@ -387,6 +403,24 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearSongCache = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    if (confirmFullExport) {
+        AlertDialog(
+            onDismissRequest = { confirmFullExport = false },
+            title = { Text(stringResource(R.string.full_export_confirm_title)) },
+            text = { Text(stringResource(R.string.full_export_warning)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmFullExport = false
+                    exportFull = true
+                    exportPicker.launch(Backup.suggestedFullName())
+                }) { Text(stringResource(R.string.full_export_action)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmFullExport = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

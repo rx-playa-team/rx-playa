@@ -513,6 +513,7 @@ internal fun SystemAndAboutSection(
     importStatus: String?,
     onAppLanguage: () -> Unit,
     onExportBackup: () -> Unit,
+    onExportFullBackup: () -> Unit,
     onRequestImportBackup: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -560,6 +561,15 @@ internal fun SystemAndAboutSection(
                 title = exportDataTitle,
                 subtitle = exportStatus ?: stringResource(R.string.export_data_subtitle),
                 onClick = onExportBackup,
+            )
+        }
+        val fullExportTitle = stringResource(R.string.full_export_data)
+        row(fullExportTitle, "backup", "export", "accounts", "full") {
+            SettingsRow(
+                icon = SfIcons.FileUpload,
+                title = fullExportTitle,
+                subtitle = stringResource(R.string.full_export_data_subtitle),
+                onClick = onExportFullBackup,
             )
         }
         val importDataTitle = stringResource(R.string.import_data)

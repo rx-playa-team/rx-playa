@@ -4,10 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
 import android.os.Build
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,16 +38,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -58,12 +80,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.rentalx.playa.R
@@ -74,6 +100,7 @@ import com.rentalx.playa.data.settings.AudioQuality
 import com.rentalx.playa.data.settings.AutomixPerformanceMode
 import com.rentalx.playa.data.settings.BitPerfectMode
 import com.rentalx.playa.data.settings.DownloadQuality
+import com.rentalx.playa.data.settings.SupporterKeys
 import com.rentalx.playa.data.settings.ThemeMode
 import com.rentalx.playa.playback.audio.bitperfect.BitPerfectOutput
 import com.rentalx.playa.ui.components.GlassCapabilities
@@ -87,6 +114,9 @@ import com.rentalx.playa.ui.components.thumbnailBorder
 import com.rentalx.playa.ui.icons.SfIcons
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Six cohesive top-level Settings destinations, grouping related controls
@@ -548,6 +578,7 @@ internal fun AccountCard(
     guest: Boolean = false,
     grouped: Boolean = false,
 ) {
+    val supporterKey by AppSettings.supporterKey.collectAsStateWithLifecycle()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -600,14 +631,21 @@ internal fun AccountCard(
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                text = account?.name
-                    ?: stringResource(if (signedIn) R.string.signed_in else R.string.not_signed_in),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = account?.name
+                        ?: stringResource(if (signedIn) R.string.signed_in else R.string.not_signed_in),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!supporterKey.isNullOrBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    SupporterBadge()
+                }
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = account?.email?.takeIf { it.isNotBlank() }
@@ -623,6 +661,527 @@ internal fun AccountCard(
         if (!signedIn || onClick != null) {
             Spacer(Modifier.width(8.dp))
             Chevron()
+        }
+    }
+}
+
+/** Where the author's GitHub profile lives. */
+private const val AUTHOR_PROFILE_URL = "https://github.com/rentalx-wifi"
+private const val AUTHOR_MAIL_URL = "mailto:rentalx@proton.me"
+private const val AUTHOR_TELEGRAM_URL = "https://t.me/rentalx_wifi"
+private const val AUTHOR_DONATION_URL = "https://www.donationalerts.com/r/rx_playa"
+private const val AUTHOR_DISCORD_HANDLE = "rentalx"
+
+private const val AUTHOR_AVATAR_URL = "https://avatars.githubusercontent.com/u/351726070?v=4&s=256"
+
+private val AUTHOR_AVATAR_SIZE = 56.dp
+
+/** The card settles in from a little lower and a little smaller. */
+private val AUTHOR_CARD_LIFT = 24f
+
+private const val AUTHOR_CARD_START_SCALE = 0.94f
+
+private const val AUTHOR_CARD_ANIM_MS = 450
+
+/**
+ * The closing "About the author" card on the root Settings index: support
+ * button, every contact channel as its own tap target, and the offline key
+ * redemption that turns the sponsor badge on.
+ */
+@Composable
+internal fun AuthorCard(modifier: Modifier = Modifier) {
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val supporterKey by AppSettings.supporterKey.collectAsStateWithLifecycle()
+    val supporter = !supporterKey.isNullOrBlank()
+    val appear = remember { Animatable(0f) }
+    val lift = remember { Animatable(AUTHOR_CARD_LIFT) }
+    val zoom = remember { Animatable(AUTHOR_CARD_START_SCALE) }
+    var showKeyDialog by remember { mutableStateOf(false) }
+    var keyInput by remember { mutableStateOf("") }
+    var keyError by remember { mutableStateOf<String?>(null) }
+    var keyChecking by remember { mutableStateOf(false) }
+    var celebrate by remember { mutableStateOf(false) }
+    LaunchedEffect(reduceAnimation) {
+        if (reduceAnimation) {
+            appear.snapTo(1f)
+            lift.snapTo(0f)
+            zoom.snapTo(1f)
+        } else {
+            val spec = tween<Float>(durationMillis = AUTHOR_CARD_ANIM_MS, easing = FastOutSlowInEasing)
+            launch { appear.animateTo(1f, spec) }
+            launch { lift.animateTo(0f, spec) }
+            launch { zoom.animateTo(1f, spec) }
+        }
+    }
+    fun open(url: String) {
+        runCatching { uriHandler.openUri(url) }
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = appear.value
+                translationY = lift.value.dp.toPx()
+                scaleX = zoom.value
+                scaleY = zoom.value
+            },
+    ) {
+        Spacer(Modifier.height(20.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = GROUP_INSET)
+                .clip(GroupShape)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(
+                    0.5.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    GroupShape,
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ROW_INSET, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(AUTHOR_AVATAR_SIZE + 6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f),
+                                ),
+                            ),
+                        )
+                        .padding(3.dp),
+                ) {
+                    AsyncImage(
+                        model = AUTHOR_AVATAR_URL,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_author_caption).uppercase(Locale.ROOT),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.settings_author_name),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (supporter) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.settings_author_handle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = ROW_INSET),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            )
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable { open(AUTHOR_DONATION_URL) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_author_support),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Chevron()
+                }
+                if (celebrate) {
+                    SupporterThanks()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AuthorContactTile(
+                        icon = Icons.Rounded.Code,
+                        label = stringResource(R.string.settings_author_contact_github),
+                        value = stringResource(R.string.settings_author_contact_github_value),
+                        onClick = { open(AUTHOR_PROFILE_URL) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuthorContactTile(
+                        icon = Icons.Rounded.Send,
+                        label = stringResource(R.string.settings_author_contact_telegram),
+                        value = stringResource(R.string.settings_author_contact_telegram_value),
+                        onClick = { open(AUTHOR_TELEGRAM_URL) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AuthorContactTile(
+                        icon = Icons.Rounded.Email,
+                        label = stringResource(R.string.settings_author_contact_email),
+                        value = stringResource(R.string.settings_author_contact_email_value),
+                        onClick = { open(AUTHOR_MAIL_URL) },
+                        modifier = Modifier.weight(1.4f),
+                    )
+                    AuthorContactTile(
+                        icon = Icons.Rounded.Chat,
+                        label = stringResource(R.string.settings_author_contact_discord),
+                        value = stringResource(R.string.settings_author_contact_discord_value),
+                        onClick = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(
+                                ClipData.newPlainText("Discord", AUTHOR_DISCORD_HANDLE),
+                            )
+                            Toast.makeText(
+                                context,
+                                context.getString(
+                                    R.string.settings_author_discord_copied,
+                                    AUTHOR_DISCORD_HANDLE,
+                                ),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!supporter) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable {
+                                keyInput = ""
+                                keyError = null
+                                showKeyDialog = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.settings_author_key_row),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Chevron()
+                    }
+                }
+            }
+        }
+    }
+    if (showKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!keyChecking) showKeyDialog = false },
+            shape = RoundedCornerShape(26.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = stringResource(R.string.settings_author_key_title),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            },
+            text = {
+                Column {
+                    Text(
+                        text = stringResource(R.string.settings_author_key_description),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = keyInput,
+                        onValueChange = {
+                            keyInput = it.uppercase(Locale.ROOT)
+                            keyError = null
+                        },
+                        singleLine = true,
+                        enabled = !keyChecking,
+                        isError = keyError != null,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(letterSpacing = 1.sp),
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.settings_author_key_hint),
+                                style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 1.sp),
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (keyError != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = keyError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (!keyChecking && keyInput.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                            },
+                        )
+                        .clickable(enabled = !keyChecking && keyInput.isNotBlank()) {
+                            scope.launch {
+                                keyChecking = true
+                                val normalized = SupporterKeys.normalize(keyInput)
+                                val valid = withContext(Dispatchers.IO) {
+                                    SupporterKeys.isValidKey(context, normalized)
+                                }
+                                keyChecking = false
+                                if (valid) {
+                                    AppSettings.setSupporterKey(normalized)
+                                    celebrate = true
+                                    showKeyDialog = false
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.settings_author_key_success),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    keyError = context.getString(R.string.settings_author_key_invalid)
+                                }
+                            }
+                        }
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_author_key_activate),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (!keyChecking && keyInput.isNotBlank()) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                        },
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !keyChecking,
+                    onClick = { showKeyDialog = false },
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+}
+
+/** Heart pops in, then the thank-you line slides out to its right. */
+@Composable
+private fun SupporterThanks() {
+    val heartScale = remember { Animatable(0f) }
+    val heartAlpha = remember { Animatable(0f) }
+    val textAlpha = remember { Animatable(0f) }
+    val textShift = remember { Animatable(14f) }
+    val beat = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        launch { heartAlpha.animateTo(1f, tween(160)) }
+        launch {
+            heartScale.animateTo(
+                targetValue = 1.18f,
+                animationSpec = spring(dampingRatio = 0.42f, stiffness = 500f),
+            )
+            heartScale.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 300f))
+            beat.animateTo(0.86f, tween(110))
+            beat.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 420f))
+        }
+        kotlinx.coroutines.delay(240)
+        launch { textAlpha.animateTo(1f, tween(320)) }
+        launch { textShift.animateTo(0f, tween(360, easing = FastOutSlowInEasing)) }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                scaleX = heartScale.value * beat.value
+                scaleY = heartScale.value * beat.value
+                alpha = heartAlpha.value
+            },
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Favorite,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = stringResource(R.string.settings_author_thanks),
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.W600),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.graphicsLayer {
+                alpha = textAlpha.value
+                translationX = textShift.value.dp.toPx()
+            },
+        )
+    }
+}
+
+@Composable
+private fun SupporterBadge() {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Favorite,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(10.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = stringResource(R.string.settings_author_supporter_badge).uppercase(Locale.ROOT),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AuthorContactTile(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label.uppercase(Locale.ROOT),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

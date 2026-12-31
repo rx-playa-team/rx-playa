@@ -27,6 +27,14 @@ object GuestProfileStore {
         Uri.fromFile(avatar).toString()
     }
 
+    /** Writes avatar bytes restored from a full backup and returns their file uri. */
+    suspend fun importAvatarBytes(context: Context, bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val directory = File(context.filesDir, "guest_profile").apply { mkdirs() }
+        val avatar = File(directory, "avatar")
+        avatar.writeBytes(bytes)
+        Uri.fromFile(avatar).toString()
+    }
+
     fun clearAvatar(context: Context) {
         runCatching { File(context.filesDir, "guest_profile/avatar").delete() }
         runCatching { File(context.filesDir, "guest_profile/avatar.new").delete() }

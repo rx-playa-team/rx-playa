@@ -2,7 +2,13 @@ package com.rentalx.playa.data.stats
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import com.rentalx.playa.BuildConfig
+import com.rentalx.playa.PlayaApplication
+import com.rentalx.playa.auth.AuthStore
+import com.rentalx.playa.auth.SignedIn
+import com.rentalx.playa.data.innertube.Innertube
+import com.rentalx.playa.data.settings.GuestProfileStore
 import com.rentalx.playa.data.StoredTrackRating
 import com.rentalx.playa.data.TrackRatingStore
 import com.rentalx.playa.data.model.HomeSource
@@ -16,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -59,6 +66,12 @@ object Backup {
             Instant.now().atZone(ZoneId.systemDefault()),
         )}.json"
 
+    /** A suggested filename for a backup that also carries account credentials. */
+    fun suggestedFullName(): String =
+        "playa-full-backup-${DateTimeFormatter.ofPattern("yyyy-MM-dd").format(
+            Instant.now().atZone(ZoneId.systemDefault()),
+        )}.json"
+
     /**
      * Writes a backup to [target], a document the user picked.
      *
@@ -67,17 +80,40 @@ object Backup {
      * has no path to and no permission for. The picker grants access to that one
      * document and nothing else, which is the correct amount.
      */
-    suspend fun exportTo(context: Context, target: Uri): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun exportTo(
+        context: Context,
+        target: Uri,
+        includeAccounts: Boolean = false,
+    ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val buckets = ListeningStats.exportAll()
+            val accounts = if (includeAccounts) {
+                AuthStore(context.applicationContext).exportAll().mapNotNull { (key, value) ->
+                    PrefValue.of(value)?.let { key to it }
+                }.toMap()
+            } else {
+                emptyMap()
+            }
+            val guestAvatar = if (includeAccounts) {
+                val avatarUri = AppSettings.guestProfileAvatar.value
+                val path = runCatching { Uri.parse(avatarUri).path }.getOrNull()
+                path?.let { File(it) }?.takeIf { it.isFile }?.readBytes()?.let { bytes ->
+                    Base64.encodeToString(bytes, Base64.NO_WRAP)
+                }
+            } else {
+                null
+            }
             val file = BackupFile(
                 app = APP_TAG,
                 version = SCHEMA_VERSION,
                 versionName = BuildConfig.VERSION_NAME,
                 exportedAt = Instant.now().toString(),
-                settings = AppSettings.exportPrefs().mapNotNull { (key, value) ->
+                full = includeAccounts,
+                settings = AppSettings.exportPrefs(includeSecrets = includeAccounts).mapNotNull { (key, value) ->
                     PrefValue.of(value)?.let { key to it }
                 }.toMap(),
+                accounts = accounts,
+                guestAvatar = guestAvatar,
                 listening = buckets,
                 favorites = TrackRatingStore.all(),
                 playlists = LocalPlaylistStore.playlists.value.map { playlist ->
@@ -122,7 +158,37 @@ object Backup {
             }
 
             ListeningStats.importAll(file.listening)
-            AppSettings.importPrefs(file.settings.mapValues { it.value.decoded() })
+            val accounts = file.accounts.mapValues { it.value.decoded() }
+            val full = file.full || accounts.isNotEmpty()
+            AppSettings.importPrefs(
+                file.settings.mapValues { it.value.decoded() },
+                includeSecrets = full,
+            )
+            if (accounts.isNotEmpty()) {
+                val store = runCatching { PlayaApplication.authStore }.getOrNull()
+                    ?: AuthStore(context.applicationContext)
+                store.importAll(accounts)
+                // Apply the restored session to the running process as well,
+                // so the account is usable without a restart.
+                val session = store.activeSession ?: store.sessions.firstOrNull()
+                if (session != null) {
+                    if (store.activeAccountId == null) {
+                        store.select(session.accountId, session.activeProfileId)
+                    }
+                    store.cookie = session.cookie
+                    Innertube.cookie = session.cookie
+                    session.profiles.firstOrNull { it.profileId == session.activeProfileId }
+                        ?.let { Innertube.selectChannel(it.pageId, it.dataSyncId, it.authUser) }
+                }
+                SignedIn.state(context.applicationContext).value = store.isSignedIn
+            }
+            file.guestAvatar?.let { encoded ->
+                runCatching {
+                    val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+                    val avatarUri = GuestProfileStore.importAvatarBytes(context.applicationContext, bytes)
+                    AppSettings.setGuestProfileAvatar(avatarUri)
+                }
+            }
             if (file.favorites.isNotEmpty()) TrackRatingStore.replaceAll(file.favorites)
             if (file.playlists.isNotEmpty()) {
                 LocalPlaylistStore.importAll(file.playlists.map { it.toLocalPlaylist() })
@@ -177,7 +243,13 @@ object Backup {
         /** Which build wrote it — for the reader, not for any logic here. */
         val versionName: String = "",
         val exportedAt: String = "",
+        /** True when credentials and account sessions were included. */
+        val full: Boolean = false,
         val settings: Map<String, PrefValue> = emptyMap(),
+        /** Encrypted-store contents for a full backup (cookies and tokens). */
+        val accounts: Map<String, PrefValue> = emptyMap(),
+        /** Base64 of the local profile avatar, included in a full backup. */
+        val guestAvatar: String? = null,
         val listening: List<StoredBucket> = emptyList(),
         /** Likes and dislikes, which used to live only on this device. */
         val favorites: List<StoredTrackRating> = emptyList(),

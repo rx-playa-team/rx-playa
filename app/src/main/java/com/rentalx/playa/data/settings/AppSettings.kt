@@ -321,6 +321,9 @@ object AppSettings {
      */
     val lastWhatsNewVersion = MutableStateFlow<String?>(null)
 
+    /** Redeemed supporter key; non-null means the sponsor badge is active. */
+    val supporterKey = MutableStateFlow<String?>(null)
+
     /**
      * The picture the Local Music page wears instead of its folder glyph, as a
      * file URI into this app's own storage, or null for the glyph.
@@ -1145,6 +1148,7 @@ object AppSettings {
         offlineMode.value = prefs.getBoolean(KEY_OFFLINE_MODE, false)
         betaUpdates.value = prefs.getBoolean(KEY_BETA_UPDATES, betaChannelByDefault)
         lastWhatsNewVersion.value = prefs.getString(KEY_LAST_WHATS_NEW, null)
+        supporterKey.value = prefs.getString(KEY_SUPPORTER_KEY, null)
         localMusicCover.value = prefs.getString(KEY_LOCAL_MUSIC_COVER, null)
         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
@@ -1506,6 +1510,13 @@ object AppSettings {
     fun setLastWhatsNewVersion(value: String) {
         lastWhatsNewVersion.value = value
         prefs.edit().putString(KEY_LAST_WHATS_NEW, value).apply()
+    }
+
+    fun setSupporterKey(value: String?) {
+        supporterKey.value = value
+        prefs.edit().apply {
+            if (value == null) remove(KEY_SUPPORTER_KEY) else putString(KEY_SUPPORTER_KEY, value)
+        }.apply()
     }
 
     fun setLocalMusicCover(value: String?) {
@@ -2567,9 +2578,11 @@ object AppSettings {
      * so does the YouTube cookie, which means neither can be exported by
      * accident.
      */
-    fun exportPrefs(): Map<String, Any?> {
+    fun exportPrefs(includeSecrets: Boolean = false): Map<String, Any?> {
         if (!this::prefs.isInitialized) return emptyMap()
-        return prefs.all.filterKeys { it !in SECRETS && it !in DEVICE_LOCAL }
+        return prefs.all.filterKeys {
+            it !in DEVICE_LOCAL && (includeSecrets || it !in SECRETS)
+        }
     }
 
     /**
@@ -2581,12 +2594,16 @@ object AppSettings {
      * file being restored from, and clearing them would sign the user out of
      * services the backup has nothing to say about.
      */
-    fun importPrefs(values: Map<String, Any?>) {
+    fun importPrefs(values: Map<String, Any?>, includeSecrets: Boolean = false) {
         if (!this::prefs.isInitialized) return
-        val kept = prefs.all.filterKeys { it in SECRETS || it in DEVICE_LOCAL }
+        val kept = prefs.all.filterKeys {
+            it in DEVICE_LOCAL || (!includeSecrets && it in SECRETS)
+        }
         prefs.edit().apply {
             clear()
-            val incoming = values.filterKeys { it !in SECRETS && it !in DEVICE_LOCAL }
+            val incoming = values.filterKeys {
+                it !in DEVICE_LOCAL && (includeSecrets || it !in SECRETS)
+            }
             (kept + incoming).forEach { (key, value) ->
                 when (value) {
                     is Boolean -> putBoolean(key, value)
@@ -2672,6 +2689,7 @@ object AppSettings {
     private const val KEY_OFFLINE_MODE = "offline_mode"
     private const val KEY_BETA_UPDATES = "beta_updates"
     private const val KEY_LAST_WHATS_NEW = "last_whats_new_version"
+    private const val KEY_SUPPORTER_KEY = "supporter_key"
     private const val KEY_LOCAL_MUSIC_COVER = "local_music_cover"
     private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
     private const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"

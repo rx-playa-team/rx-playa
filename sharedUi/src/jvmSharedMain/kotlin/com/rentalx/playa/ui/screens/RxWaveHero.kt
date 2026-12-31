@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -84,17 +85,13 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
-/** Height of the RX Wave capsule on the phone feed. */
-internal val RX_HERO_HEIGHT = 120.dp
-
-/** Same capsule silhouette as the floating bottom dock. */
-private val RX_HERO_SHAPE = RoundedCornerShape(percent = 50)
-private val RX_BADGE_SHAPE = RoundedCornerShape(50)
+/** Height of the RX Wave strip on the phone feed. */
+internal val RX_HERO_HEIGHT = 88.dp
 
 /**
- * The RX Wave capsule: a dock-shaped pill whose perimeter softly blurs into
- * the page, a soft-edged sleeve, the station badge and the accent play/pause
- * control. No outlines, rings or extra decorations.
+ * The RX Wave strip: an ambient row that sits in the feed without a card,
+ * capsule or outline. A faint accent wash fades out to the right, the sleeve
+ * feathers into the page, and only a quiet ghost play control remains.
  */
 @Composable
 internal fun RxWaveHero(
@@ -141,21 +138,8 @@ internal fun RxWaveHero(
         !dark && rawAccent.luminance() > 0.78f -> lerp(rawAccent, Color.Black, 0.28f)
         else -> rawAccent
     }
-    val buttonColor = if (neon.luminance() < 0.30f) lerp(neon, Color.White, 0.38f) else neon
-    val buttonInk = if (buttonColor.luminance() > 0.55f) Color(0xFF0B1220) else Color.White
-
-    val dockBase = if (dark) {
-        lerp(scheme.surface, Color.Black, 0.22f)
-    } else {
-        lerp(scheme.surface, scheme.surfaceVariant, 0.45f)
-    }
-    val capsuleTop = lerp(dockBase, neon, if (dark) 0.42f else 0.34f)
-    val capsuleMid = lerp(dockBase, neon, if (dark) 0.25f else 0.20f)
-    val capsuleBottom = if (dark) {
-        lerp(dockBase, neon, 0.10f)
-    } else {
-        lerp(dockBase, neon, 0.12f)
-    }
+    val buttonColor = neon
+    val buttonInk = neon
 
     val title = tagline
     val subtitle = status?.takeIf { it.isNotBlank() && !it.equals(tagline, ignoreCase = true) }
@@ -185,44 +169,46 @@ internal fun RxWaveHero(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(RX_HERO_HEIGHT),
+            .height(RX_HERO_HEIGHT)
+            .drawBehind {
+                // No plate and no hard edges: a radial accent glow that fades
+                // to fully transparent well before any edge of the strip.
+                val center = Offset(size.width * 0.10f, size.height * 0.5f)
+                val radius = size.width * 0.72f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            neon.copy(alpha = if (dark) 0.15f else 0.10f),
+                            neon.copy(alpha = if (dark) 0.05f else 0.03f),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = radius,
+                    ),
+                    radius = radius,
+                    center = center,
+                )
+            },
     ) {
-        // The plate itself is painted on its own layer and blurred, so its
-        // whole perimeter feathers into the page instead of ending in a hard
-        // cut. The content row above stays sharp.
-        Box(
-            Modifier
-                .matchParentSize()
-                .padding(horizontal = 2.dp, vertical = 8.dp)
-                .blur(14.dp, BlurredEdgeTreatment.Unbounded)
-                .background(
-                    Brush.verticalGradient(listOf(capsuleTop, capsuleMid, capsuleBottom)),
-                    RX_HERO_SHAPE,
-                ),
-        )
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 4.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             WaveArtwork(
                 artworkUrl = artworkUrl,
                 accent = neon,
                 playing = playing,
-                size = 60.dp,
+                size = 54.dp,
             )
 
-            Spacer(Modifier.width(15.dp))
+            Spacer(Modifier.width(14.dp))
 
             Column(
                 modifier = Modifier.weight(1f),
             ) {
                 Row(
-                    modifier = Modifier
-                        .clip(RX_BADGE_SHAPE)
-                        .background(neon.copy(alpha = if (dark) 0.18f else 0.14f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TinyEqualizer(
@@ -231,7 +217,7 @@ internal fun RxWaveHero(
                         phase = { phase.floatValue },
                         beat = { beat.floatValue },
                         color = neon,
-                        modifier = Modifier.size(width = 15.dp, height = 10.dp),
+                        modifier = Modifier.size(width = 13.dp, height = 9.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -239,27 +225,27 @@ internal fun RxWaveHero(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.W800,
                             fontSize = 9.5.sp,
-                            letterSpacing = 1.55.sp,
+                            letterSpacing = 1.35.sp,
                         ),
                         color = neon,
                         maxLines = 1,
                     )
                 }
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontWeight = FontWeight.W800,
-                        fontSize = 26.sp,
-                        lineHeight = 29.sp,
-                        letterSpacing = (-0.55).sp,
+                        fontSize = 22.sp,
+                        lineHeight = 25.sp,
+                        letterSpacing = (-0.4).sp,
                     ),
                     color = ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall.copy(
@@ -267,7 +253,7 @@ internal fun RxWaveHero(
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
                         ),
-                        color = ink.copy(alpha = 0.72f),
+                        color = ink.copy(alpha = 0.64f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -282,8 +268,8 @@ internal fun RxWaveHero(
                 accent = buttonColor,
                 iconTint = buttonInk,
                 reduceMotion = reduceMotion,
-                size = 60.dp,
-                iconSize = 26.dp,
+                size = 44.dp,
+                iconSize = 22.dp,
                 onClick = primaryAction,
             )
         }
@@ -416,17 +402,7 @@ private fun WavePlayButton(
                     scaleX = pressScale
                     scaleY = pressScale
                 }
-                .blur(6.dp, BlurredEdgeTreatment.Unbounded)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            lerp(accent, Color.White, 0.14f),
-                            accent,
-                            lerp(accent, Color.Black, 0.10f),
-                        ),
-                    ),
-                    CircleShape,
-                ),
+                .background(accent.copy(alpha = 0.16f), CircleShape),
         )
         Box(
             modifier = Modifier

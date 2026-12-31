@@ -255,6 +255,11 @@
     <string name="work_out_genres">Определять жанры</string>
     <string name="export_data">Экспорт данных</string>
     <string name="export_data_subtitle">Настройки и история прослушивания в одном файле JSON</string>
+    <string name="full_export_data" tools:ignore="ExtraTranslation">Полный бэкап (с аккаунтами)</string>
+    <string name="full_export_data_subtitle" tools:ignore="ExtraTranslation">Настройки, история, ключи и сессии аккаунтов — открытым текстом, храни приватно</string>
+    <string name="full_export_confirm_title" tools:ignore="ExtraTranslation">Экспортировать и аккаунты?</string>
+    <string name="full_export_warning" tools:ignore="ExtraTranslation">В файле будут твои учётные данные YouTube, Discord, Yandex, SoundCloud, VK и скробблеров открытым текстом. Любой, у кого есть файл, сможет войти как ты. Храни и передавай его только приватно.</string>
+    <string name="full_export_action" tools:ignore="ExtraTranslation">Экспортировать</string>
     <string name="import_data">Импорт данных</string>
     <string name="import_data_subtitle">Заменяет настройки и историю на этом устройстве</string>
     <string name="import_backup_title">Импортировать резервную копию?</string>
@@ -1755,4 +1760,27 @@
     <string name="ai_artist_blocklist_subtitle" tools:ignore="ExtraTranslation">Скрыть из главной и волн</string>
     <string name="ai_artist_blocklist_hint" tools:ignore="ExtraTranslation">По одному исполнителю на строку</string>
     <string name="ai_artist_blocklist_placeholder" tools:ignore="ExtraTranslation">Имя исполнителя</string>
+    <string name="settings_author_caption" tools:ignore="ExtraTranslation">АВТОР ПРИЛОЖЕНИЯ</string>
+    <string name="settings_author_name" tools:ignore="ExtraTranslation">RentalX</string>
+    <string name="settings_author_handle" tools:ignore="ExtraTranslation">@rentalx-wifi</string>
+    <string name="settings_author_open" tools:ignore="ExtraTranslation">Открыть профиль автора на GitHub</string>
+    <string name="settings_author_contact_github" tools:ignore="ExtraTranslation">GitHub</string>
+    <string name="settings_author_contact_github_value" tools:ignore="ExtraTranslation">@rentalx-wifi</string>
+    <string name="settings_author_contact_telegram" tools:ignore="ExtraTranslation">Telegram</string>
+    <string name="settings_author_contact_telegram_value" tools:ignore="ExtraTranslation">@rentalx_wifi</string>
+    <string name="settings_author_contact_email" tools:ignore="ExtraTranslation">Email</string>
+    <string name="settings_author_contact_email_value" tools:ignore="ExtraTranslation">rentalx@proton.me</string>
+    <string name="settings_author_contact_discord" tools:ignore="ExtraTranslation">Discord</string>
+    <string name="settings_author_contact_discord_value" tools:ignore="ExtraTranslation">rentalx</string>
+    <string name="settings_author_discord_copied" tools:ignore="ExtraTranslation">Discord скопирован: %1$s</string>
+    <string name="settings_author_support" tools:ignore="ExtraTranslation">Поддержать автора</string>
+    <string name="settings_author_supporter_badge" tools:ignore="ExtraTranslation">Спонсор</string>
+    <string name="settings_author_key_row" tools:ignore="ExtraTranslation">У меня есть ключ</string>
+    <string name="settings_author_key_title" tools:ignore="ExtraTranslation">Ключ спонсора</string>
+    <string name="settings_author_key_description" tools:ignore="ExtraTranslation">Введи ключ, который ты получил после поддержки автора.</string>
+    <string name="settings_author_key_hint" tools:ignore="ExtraTranslation">XXXX-XXXX-XXXX-XXXX</string>
+    <string name="settings_author_key_activate" tools:ignore="ExtraTranslation">Активировать</string>
+    <string name="settings_author_key_invalid" tools:ignore="ExtraTranslation">Ключ не найден или введён неверно</string>
+    <string name="settings_author_key_success" tools:ignore="ExtraTranslation">Бейдж спонсора активирован</string>
+    <string name="settings_author_thanks" tools:ignore="ExtraTranslation">Спасибо за поддержку автора!</string>
 </resources>

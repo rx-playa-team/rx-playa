@@ -161,108 +161,35 @@ private fun SpotifyHomeHeader(
     selected: Int,
     onSelected: (Int) -> Unit,
     personalizationHint: String? = null,
-    waveLabel: String? = null,
-    waveStatus: String? = null,
-    waveArtwork: String? = null,
-    waveGlowColors: List<Color> = emptyList(),
-    waveSystemAccent: Color? = null,
-    waveEnergy: () -> Float = { 0f },
-    isPlaying: Boolean = false,
-    isWaveStation: Boolean = isPlaying,
-    onWaveToggle: (() -> Unit)? = null,
-    onWaveClick: (() -> Unit)? = null,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val rawAccent = waveSystemAccent?.takeIf { it != Color.Unspecified } ?: scheme.primary
-    val dark = scheme.onBackground.luminance() > 0.5f
-    val neon = when {
-        dark && rawAccent.luminance() < 0.34f -> lerp(rawAccent, Color.White, 0.52f)
-        dark -> lerp(rawAccent, Color.White, 0.08f)
-        !dark && rawAccent.luminance() > 0.78f -> lerp(rawAccent, Color.Black, 0.28f)
-        else -> rawAccent
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                // A gentle system-accent neon wash at the top of Home. The
-                // vertical pass starts and ends transparent so it never cuts a
-                // visible rectangle into the page; the off-screen glow on the
-                // right sits wholly inside the header's height.
-                val washHeight = size.height * 0.9f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            neon.copy(alpha = if (dark) 0.11f else 0.08f),
-                            neon.copy(alpha = 0.025f),
-                            Color.Transparent,
-                        ),
-                        startY = 0f,
-                        endY = washHeight,
-                    ),
-                    size = Size(size.width, washHeight),
-                )
-                val glowRadius = minOf(size.width * 0.42f, size.height * 0.42f)
-                val glowCenter = Offset(size.width * 1.02f, size.height * 0.48f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            neon.copy(alpha = if (dark) 0.24f else 0.17f),
-                            neon.copy(alpha = 0.07f),
-                            Color.Transparent,
-                        ),
-                        center = glowCenter,
-                        radius = glowRadius,
-                    ),
-                    radius = glowRadius,
-                    center = glowCenter,
-                )
-            },
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
     Column(
-        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.W800),
+            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.W800),
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = PAGE_GUTTER),
         )
-        if (!waveLabel.isNullOrBlank() && onWaveClick != null) {
-            Spacer(Modifier.height(14.dp))
-            RxWaveHero(
-                label = waveLabel,
-                status = waveStatus,
-                artworkUrl = waveArtwork,
-                glowColors = waveGlowColors,
-                systemAccent = waveSystemAccent,
-                onStart = onWaveClick,
-                onToggle = onWaveToggle,
-                isWavePlaying = isPlaying,
-                isWaveStation = isWaveStation,
-                energy = waveEnergy,
-                modifier = Modifier.padding(horizontal = PAGE_GUTTER),
-            )
-        }
         if (!personalizationHint.isNullOrBlank()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 personalizationHint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 5,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = PAGE_GUTTER),
             )
         }
         if (labels.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(4.dp))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 itemsIndexed(labels) { index, label ->
                     val active = index == selected
@@ -277,13 +204,13 @@ private fun SpotifyHomeHeader(
                     )
                     Column(
                         modifier = Modifier
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 38.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = { onSelected(index) },
                             )
-                            .padding(top = 10.dp, bottom = 8.dp),
+                            .padding(top = 6.dp, bottom = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
@@ -318,11 +245,11 @@ private fun SpotifyPosterRailPlaceholder() {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         repeat(3) {
-            Column(Modifier.width(132.dp)) {
+            Column(Modifier.width(112.dp)) {
                 Box(
                     Modifier
-                        .size(132.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .size(112.dp)
+                        .clip(RoundedCornerShape(20.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -363,8 +290,8 @@ private fun SpotifyPosterRail(
     }
     LazyRow(
         contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
     ) {
         itemsIndexed(
             items,
@@ -375,7 +302,7 @@ private fun SpotifyPosterRail(
             val itemPlaying = playing(item)
             Column(
                 modifier = Modifier
-                    .width(132.dp)
+                    .width(112.dp)
                     .longPressMenuClickable(
                         onClick = { onClick(item, shelf) },
                         onLongClick = onLongPress?.let { handler -> { handler(item) } },
@@ -384,8 +311,8 @@ private fun SpotifyPosterRail(
             ) {
                 Box(
                     Modifier
-                        .size(132.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .size(112.dp)
+                        .clip(RoundedCornerShape(20.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer),
                 ) {
                     if (item.thumbnailUrl != null) {
@@ -636,19 +563,28 @@ fun HomeScreen(
                             selected = filterIndex,
                             onSelected = { selectedHomeFilter = it },
                             personalizationHint = personalizationHint,
-                            waveLabel = waveLabel,
-                            waveStatus = waveStatus,
-                            waveArtwork = currentSong?.thumbnailUrl,
-                            waveGlowColors = waveGlowColors,
-                            waveSystemAccent = waveSystemAccent,
-                            waveEnergy = waveEnergy,
-                            isPlaying = isWavePlaying,
-                            isWaveStation = isWaveStation,
-                            onWaveToggle = onWaveToggle,
-                            onWaveClick = onWaveClick,
                         )
                     } else {
                         HomeTitle(title)
+                    }
+                }
+            }
+            if (spotifyStyle && !waveLabel.isNullOrBlank() && onWaveClick != null) {
+                item(key = "rx-wave") {
+                    Box(feedItem()) {
+                        RxWaveHero(
+                            label = waveLabel,
+                            status = waveStatus,
+                            artworkUrl = currentSong?.thumbnailUrl,
+                            glowColors = waveGlowColors,
+                            systemAccent = waveSystemAccent,
+                            onStart = onWaveClick,
+                            onToggle = onWaveToggle,
+                            isWavePlaying = isWavePlaying,
+                            isWaveStation = isWaveStation,
+                            energy = waveEnergy,
+                            modifier = Modifier.padding(horizontal = PAGE_GUTTER),
+                        )
                     }
                 }
             }
@@ -925,17 +861,14 @@ private fun CompactShelfTile(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(96.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .height(83.dp)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
-            .contextClick(onLongPress)
-            .padding(8.dp),
+            .contextClick(onLongPress),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(76.dp)
+                .size(83.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
